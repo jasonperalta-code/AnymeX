@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 2,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "novel/src/en/multisource_novel.js",
@@ -328,6 +328,7 @@ class MultiSourceProvider extends MProvider {
     return {
       client: this.client,
       prefs: this.prefs,
+      safePrefGet: (key, fallback) => this.safePrefGet(key, fallback),
       resolveUrl,
     };
   }
@@ -509,6 +510,7 @@ class MultiSourceProvider extends MProvider {
           text: "",
         },
       },
+      ...all.flatMap((s) => (Array.isArray(s.extraPreferences) ? s.extraPreferences : [])),
     ];
   }
 }

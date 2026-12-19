@@ -47,6 +47,21 @@ const ANIME_SOURCES = [
     baseUrl: "https://reanime.cz",
     lang: "en",
     enabledByDefault: true,
+    extraPreferences: [
+      {
+        key: "anymex_ms_anime_reanime_api_url",
+        editTextPreference: {
+          title: "Re:ANIME Stream Resolver API URL",
+          summary:
+            "Optional self-hosted ReAnime.to-API URL (e.g. https://your-app.up.railway.app) to resolve flixcloud embeds to direct .m3u8 + subtitles",
+          value: "",
+          dialogTitle: "Re:ANIME Resolver API URL",
+          dialogMessage:
+            "Enter the base URL of your self-hosted ReAnime.to-API instance (without trailing slash).",
+          text: "",
+        },
+      },
+    ],
 
     _headers() {
       return {
@@ -196,6 +211,53 @@ const ANIME_SOURCES = [
       const res = await ctx.client.get(url, this._headers());
       const data = JSON.parse(res.body);
       const servers = Array.isArray(data.servers) ? data.servers : [];
+
+      const resolverBase = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_reanime_api_url", "") : ""
+      )
+        .toString()
+        .trim()
+        .replace(/\/+$/, "");
+
+      if (resolverBase) {
+        const videos = [];
+        for (const s of servers) {
+          if (!s || !s.dataLink) continue;
+          const audioType = (s.dataType || "sub").toUpperCase();
+          const label = `${s.serverName || "Server"} (${audioType})`;
+          try {
+            const resolveUrl = `${resolverBase}/stream/from-link?link=${encodeURIComponent(
+              s.dataLink
+            )}`;
+            const streamRes = await ctx.client.get(resolveUrl, {
+              Accept: "application/json",
+            });
+            const streamData = JSON.parse(streamRes.body);
+            if (streamData && streamData.url) {
+              const subtitles = Array.isArray(streamData.subtitles)
+                ? streamData.subtitles
+                    .filter((sub) => sub && sub.url)
+                    .map((sub) => ({
+                      file: sub.url,
+                      label: sub.language || "Subtitle",
+                    }))
+                : [];
+              videos.push({
+                url: streamData.url,
+                originalUrl: streamData.url,
+                quality: label,
+                headers: {
+                  Referer: `${this.baseUrl}/`,
+                },
+                subtitles,
+              });
+            }
+          } catch (err) {
+            console.log(`[Re:ANIME] Resolver failed for ${label}: ${err}`);
+          }
+        }
+        if (videos.length > 0) return videos;
+      }
 
       return servers
         .filter((s) => s && s.dataLink)

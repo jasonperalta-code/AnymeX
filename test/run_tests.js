@@ -182,8 +182,9 @@ async function testAnimeBundle() {
   assert.strictEqual(meta.itemType, 1);
 
   const prefs = ext.getSourcePreferences();
-  assert.strictEqual(prefs.length, 4);
+  assert.strictEqual(prefs.length, 5);
   assert.ok(prefs[0].multiSelectListPreference);
+  assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_reanime_api_url"));
 
   const popBoth = await ext.getPopular(1);
   assert.strictEqual(popBoth.list.length, 2);
@@ -312,8 +313,46 @@ async function testNovelBundleAndFilterOverride() {
   console.log("PASS: Novel bundle + Search filter source override");
 }
 
+async function testReanimeApiResolver() {
+  const flixLink = "https://flixcloud.cc/e/abc123?v=2";
+  const resolverBase = "https://my-reanime-api.example";
+  const mocks = {
+    "https://reanime.cz/api/flix/21/1?mal=21": JSON.stringify({
+      success: true,
+      servers: [{ serverName: "HD-2", dataLink: flixLink, dataType: "sub" }],
+    }),
+    [`${resolverBase}/stream/from-link?link=${encodeURIComponent(flixLink)}`]: JSON.stringify({
+      url: "https://fetch1.flixcloud.cc/_v7/vid123/master.m3u8?token=xyz",
+      subtitles: [
+        { url: "https://fetch1.flixcloud.cc/subs/en.vtt", language: "English", default: true },
+      ],
+    }),
+  };
+
+  const { ext } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_reanime_api_url: `${resolverBase}/`,
+    }
+  );
+
+  const videos = await ext.getVideoList("src::reanime::https://reanime.cz/api/flix/21/1?mal=21");
+  assert.strictEqual(videos.length, 1);
+  assert.strictEqual(
+    videos[0].url,
+    "https://fetch1.flixcloud.cc/_v7/vid123/master.m3u8?token=xyz"
+  );
+  assert.strictEqual(videos[0].quality, "HD-2 (SUB)");
+  assert.strictEqual(videos[0].subtitles.length, 1);
+  assert.strictEqual(videos[0].subtitles[0].file, "https://fetch1.flixcloud.cc/subs/en.vtt");
+  assert.strictEqual(videos[0].subtitles[0].label, "English");
+  console.log("PASS: Re:ANIME self-hosted ReAnime.to-API resolver");
+}
+
 (async () => {
   await testAnimeBundle();
+  await testReanimeApiResolver();
   await testMangaBundleAndCustomJsonSource();
   await testNovelBundleAndFilterOverride();
   console.log("\nAll multi-source Mangayomi JS tests passed!");

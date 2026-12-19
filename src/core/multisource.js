@@ -310,6 +310,7 @@ class MultiSourceProvider extends MProvider {
     return {
       client: this.client,
       prefs: this.prefs,
+      safePrefGet: (key, fallback) => this.safePrefGet(key, fallback),
       resolveUrl,
     };
   }
@@ -491,6 +492,7 @@ class MultiSourceProvider extends MProvider {
           text: "",
         },
       },
+      ...all.flatMap((s) => (Array.isArray(s.extraPreferences) ? s.extraPreferences : [])),
     ];
   }
 }
