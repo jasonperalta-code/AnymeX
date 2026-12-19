@@ -1,0 +1,486 @@
+/**
+ * Shared Multi-Source Engine for AnymeX / Mangayomi JS Extensions (iOS-native)
+ *
+ * Design:
+ * - Each registered source implements a small adapter contract:
+ *     { id, name, baseUrl, lang, enabledByDefault?, headers?,
+ *       getPopular(ctx, page), getLatestUpdates(ctx, page),
+ *       search(ctx, query, page, filters), getDetail(ctx, url),
+ *       getVideoList?(ctx, url), getPageList?(ctx, url), getHtmlContent?(ctx, name, url) }
+ * - Users choose active sources in AnymeX via:
+ *     1) Extension Settings (getSourcePreferences -> MultiSelect + Primary Source + Custom JSON)
+ *     2) Search Filter Sheet (getFilterList -> Source selector)
+ * - Every returned media/chapter/episode link is namespaced as `src::<sourceId>::<rawUrl>`
+ *   so getDetail / getVideoList / getPageList / getHtmlContent automatically route
+ *   back to the exact source that produced the item.
+ */
+
+const LINK_PREFIX = "src::";
+
+function encodeSourceLink(sourceId, rawUrl) {
+  if (!rawUrl) return "";
+  if (rawUrl.startsWith(LINK_PREFIX)) return rawUrl;
+  return `${LINK_PREFIX}${sourceId}::${rawUrl}`;
+}
+
+function decodeSourceLink(encoded) {
+  if (!encoded || !encoded.startsWith(LINK_PREFIX)) {
+    return { sourceId: null, url: encoded || "" };
+  }
+  const rest = encoded.slice(LINK_PREFIX.length);
+  const sep = rest.indexOf("::");
+  if (sep === -1) {
+    return { sourceId: null, url: encoded };
+  }
+  return {
+    sourceId: rest.slice(0, sep),
+    url: rest.slice(sep + 2),
+  };
+}
+
+function resolveUrl(baseUrl, href) {
+  if (!href) return "";
+  if (href.startsWith("http://") || href.startsWith("https://")) return href;
+  if (href.startsWith("//")) return `https:${href}`;
+  const cleanBase = (baseUrl || "").replace(/\/+$/, "");
+  const cleanHref = href.startsWith("/") ? href : `/${href}`;
+  return `${cleanBase}${cleanHref}`;
+}
+
+/**
+ * Builds a declarative CSS-selector scraper adapter from a JSON config.
+ * Allows users to add custom sources directly inside AnymeX Extension Settings
+ * without editing JavaScript!
+ */
+function createDeclarativeAdapter(cfg) {
+  const baseUrl = (cfg.baseUrl || "").replace(/\/+$/, "");
+  const defaultHeaders = Object.assign(
+    {
+      Referer: `${baseUrl}/`,
+      "User-Agent":
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    },
+    cfg.headers || {}
+  );
+
+  function parseList(html, sel) {
+    const doc = new Document(html);
+    const cards = doc.select(sel.item);
+    const list = [];
+    for (const card of cards) {
+      const titleEl = sel.title ? card.selectFirst(sel.title) : card;
+      const linkEl = sel.link ? card.selectFirst(sel.link) : card;
+      const imgEl = sel.image ? card.selectFirst(sel.image) : null;
+      const name = titleEl ? titleEl.text.trim() : "";
+      const rawLink = linkEl ? linkEl.attr(sel.linkAttr || "href") : "";
+      const imageUrl = imgEl
+        ? imgEl.attr(sel.imageAttr || "src") || imgEl.attr("data-src") || ""
+        : "";
+      if (name && rawLink) {
+        list.push({
+          name,
+          link: resolveUrl(baseUrl, rawLink),
+          imageUrl: imageUrl ? resolveUrl(baseUrl, imageUrl) : "",
+        });
+      }
+    }
+    const hasNextPage = sel.nextPage ? doc.select(sel.nextPage).length > 0 : false;
+    return { list, hasNextPage };
+  }
+
+  return {
+    id: cfg.id,
+    name: cfg.name || cfg.id,
+    baseUrl,
+    lang: cfg.lang || "en",
+    enabledByDefault: cfg.enabledByDefault !== false,
+    headers: defaultHeaders,
+
+    async getPopular(ctx, page) {
+      if (!cfg.popularUrl || !cfg.listSelectors) return { list: [], hasNextPage: false };
+      const url = resolveUrl(baseUrl, cfg.popularUrl.replace("{page}", `${page}`));
+      const res = await ctx.client.get(url, defaultHeaders);
+      return parseList(res.body, cfg.listSelectors);
+    },
+
+    async getLatestUpdates(ctx, page) {
+      if (!cfg.latestUrl || !cfg.listSelectors) return { list: [], hasNextPage: false };
+      const url = resolveUrl(baseUrl, cfg.latestUrl.replace("{page}", `${page}`));
+      const res = await ctx.client.get(url, defaultHeaders);
+      return parseList(res.body, cfg.listSelectors);
+    },
+
+    async search(ctx, query, page) {
+      if (!cfg.searchUrl || !cfg.listSelectors) return { list: [], hasNextPage: false };
+      const url = resolveUrl(
+        baseUrl,
+        cfg.searchUrl
+          .replace("{query}", encodeURIComponent(query || ""))
+          .replace("{page}", `${page}`)
+      );
+      const res = await ctx.client.get(url, defaultHeaders);
+      return parseList(res.body, cfg.searchSelectors || cfg.listSelectors);
+    },
+
+    async getDetail(ctx, url) {
+      const res = await ctx.client.get(url, defaultHeaders);
+      const doc = new Document(res.body);
+      const s = cfg.detailSelectors || {};
+      const title = s.title ? (doc.selectFirst(s.title)?.text || "").trim() : "";
+      const description = s.description
+        ? (doc.selectFirst(s.description)?.text || "").trim()
+        : "";
+      const author = s.author ? (doc.selectFirst(s.author)?.text || "").trim() : "";
+      const imageEl = s.image ? doc.selectFirst(s.image) : null;
+      const imageUrl = imageEl
+        ? resolveUrl(baseUrl, imageEl.attr(s.imageAttr || "src") || imageEl.attr("data-src") || "")
+        : "";
+      const genre = s.genre ? doc.select(s.genre).map((e) => e.text.trim()).filter(Boolean) : [];
+      const chapters = [];
+      if (s.chapterItem) {
+        for (const ch of doc.select(s.chapterItem)) {
+          const chNameEl = s.chapterName ? ch.selectFirst(s.chapterName) : ch;
+          const chLinkEl = s.chapterLink ? ch.selectFirst(s.chapterLink) : ch;
+          const chName = chNameEl ? chNameEl.text.trim() : "";
+          const chUrl = chLinkEl ? chLinkEl.attr(s.chapterLinkAttr || "href") : "";
+          if (chName && chUrl) {
+            chapters.push({
+              name: chName,
+              url: resolveUrl(baseUrl, chUrl),
+              scanlator: cfg.name || cfg.id,
+            });
+          }
+        }
+      }
+      return {
+        name: title,
+        description,
+        author,
+        imageUrl,
+        genre,
+        status: 5,
+        chapters,
+      };
+    },
+
+    async getPageList(ctx, url) {
+      const res = await ctx.client.get(url, defaultHeaders);
+      const doc = new Document(res.body);
+      const s = cfg.pageSelectors || {};
+      if (!s.image) return [];
+      return doc
+        .select(s.image)
+        .map((img) => {
+          const src = img.attr(s.imageAttr || "src") || img.attr("data-src") || "";
+          return src ? { url: resolveUrl(baseUrl, src.trim()), headers: defaultHeaders } : null;
+        })
+        .filter(Boolean);
+    },
+
+    async getVideoList(ctx, url) {
+      const res = await ctx.client.get(url, defaultHeaders);
+      const doc = new Document(res.body);
+      const s = cfg.videoSelectors || {};
+      if (!s.video) return [];
+      return doc
+        .select(s.video)
+        .map((el, idx) => {
+          const src = el.attr(s.videoAttr || "src") || "";
+          if (!src) return null;
+          const fullUrl = resolveUrl(baseUrl, src.trim());
+          return {
+            url: fullUrl,
+            originalUrl: fullUrl,
+            quality: `${cfg.name || cfg.id} - Stream ${idx + 1}`,
+            headers: defaultHeaders,
+          };
+        })
+        .filter(Boolean);
+    },
+
+    async getHtmlContent(ctx, _name, url) {
+      const res = await ctx.client.get(url, defaultHeaders);
+      const doc = new Document(res.body);
+      const s = cfg.novelSelectors || {};
+      const container = s.content ? doc.selectFirst(s.content) : doc.selectFirst("article, main, body");
+      return container ? container.outerHtml || container.text : res.body;
+    },
+  };
+}
+
+/**
+ * Base MProvider subclass that dispatches across user-selected sources.
+ */
+class MultiSourceProvider extends MProvider {
+  constructor(mediaKind, builtInSources) {
+    super();
+    this.mediaKind = mediaKind; // 'anime' | 'manga' | 'novel'
+    this.builtInSources = builtInSources;
+    this._client = null;
+    this._prefs = null;
+  }
+
+  get client() {
+    if (!this._client) this._client = new Client();
+    return this._client;
+  }
+
+  get prefs() {
+    if (!this._prefs) this._prefs = new SharedPreferences();
+    return this._prefs;
+  }
+
+  get prefPrefix() {
+    return `anymex_ms_${this.mediaKind}`;
+  }
+
+  getAllSources() {
+    const sources = [...this.builtInSources];
+    const customJson = this.prefs.get(`${this.prefPrefix}_custom_sources`);
+    if (customJson && typeof customJson === "string" && customJson.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(customJson);
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of list) {
+          if (item && item.id && item.baseUrl) {
+            sources.push(createDeclarativeAdapter(item));
+          }
+        }
+      } catch (err) {
+        console.log(`[MultiSource:${this.mediaKind}] Invalid custom_sources JSON: ${err}`);
+      }
+    }
+    return sources;
+  }
+
+  getEnabledSources(filterSourceId) {
+    const all = this.getAllSources();
+    if (filterSourceId && filterSourceId !== "all") {
+      const match = all.find((s) => s.id === filterSourceId);
+      return match ? [match] : all;
+    }
+
+    const enabledIds = this.prefs.get(`${this.prefPrefix}_enabled_sources`);
+    if (Array.isArray(enabledIds) && enabledIds.length > 0) {
+      const filtered = all.filter((s) => enabledIds.includes(s.id));
+      if (filtered.length > 0) return filtered;
+    }
+
+    return all.filter((s) => s.enabledByDefault !== false);
+  }
+
+  getBrowseSources() {
+    const enabled = this.getEnabledSources();
+    const browseMode = this.prefs.get(`${this.prefPrefix}_browse_source`);
+    if (browseMode && browseMode !== "all") {
+      const match = enabled.find((s) => s.id === browseMode);
+      if (match) return [match];
+    }
+    return enabled;
+  }
+
+  getTagPrefixEnabled() {
+    const val = this.prefs.get(`${this.prefPrefix}_tag_source_name`);
+    return val === null || val === undefined ? true : Boolean(val);
+  }
+
+  getSourceById(sourceId) {
+    const all = this.getAllSources();
+    return all.find((s) => s.id === sourceId) || all[0];
+  }
+
+  createContext() {
+    return {
+      client: this.client,
+      prefs: this.prefs,
+      resolveUrl,
+    };
+  }
+
+  tagItems(source, items) {
+    const showTag = this.getTagPrefixEnabled();
+    return (items || []).map((item) => ({
+      name: showTag ? `[${source.name}] ${item.name}` : item.name,
+      link: encodeSourceLink(source.id, item.link || item.url),
+      imageUrl: item.imageUrl || "",
+    }));
+  }
+
+  async runAcrossSources(sources, fn) {
+    const ctx = this.createContext();
+    const combined = [];
+    let hasNextPage = false;
+
+    for (const src of sources) {
+      try {
+        const res = await fn(src, ctx);
+        if (res && Array.isArray(res.list)) {
+          combined.push(...this.tagItems(src, res.list));
+        }
+        if (res && res.hasNextPage) {
+          hasNextPage = true;
+        }
+      } catch (err) {
+        console.log(`[MultiSource:${this.mediaKind}] Source "${src.id}" failed: ${err}`);
+      }
+    }
+
+    return { list: combined, hasNextPage };
+  }
+
+  async getPopular(page) {
+    const sources = this.getBrowseSources();
+    return this.runAcrossSources(sources, (src, ctx) => src.getPopular(ctx, page));
+  }
+
+  async getLatestUpdates(page) {
+    const sources = this.getBrowseSources();
+    return this.runAcrossSources(sources, (src, ctx) => src.getLatestUpdates(ctx, page));
+  }
+
+  async search(query, page, filters) {
+    let filterSourceId = "all";
+    if (Array.isArray(filters) && filters.length > 0) {
+      const srcFilter = filters.find((f) => f && f.name === "Source");
+      if (srcFilter && Array.isArray(srcFilter.values)) {
+        const selected = srcFilter.values[srcFilter.state];
+        if (selected && selected.value) {
+          filterSourceId = selected.value;
+        }
+      }
+    }
+
+    const sources = this.getEnabledSources(filterSourceId);
+    return this.runAcrossSources(sources, (src, ctx) =>
+      src.search(ctx, query, page, filters)
+    );
+  }
+
+  async getDetail(encodedUrl) {
+    const { sourceId, url } = decodeSourceLink(encodedUrl);
+    const src = this.getSourceById(sourceId);
+    const ctx = this.createContext();
+    const detail = await src.getDetail(ctx, url);
+
+    const chapters = (detail.chapters || []).map((ch) => ({
+      name: ch.name,
+      url: encodeSourceLink(src.id, ch.url),
+      dateUpload: ch.dateUpload || "",
+      scanlator: ch.scanlator || src.name,
+    }));
+
+    return {
+      name: detail.name || "",
+      imageUrl: detail.imageUrl || "",
+      description: detail.description || "",
+      author: detail.author || "",
+      artist: detail.artist || "",
+      status: detail.status ?? 5,
+      genre: detail.genre || [],
+      chapters,
+    };
+  }
+
+  async getPageList(encodedUrl) {
+    const { sourceId, url } = decodeSourceLink(encodedUrl);
+    const src = this.getSourceById(sourceId);
+    if (!src.getPageList) return [];
+    return src.getPageList(this.createContext(), url);
+  }
+
+  async getVideoList(encodedUrl) {
+    const { sourceId, url } = decodeSourceLink(encodedUrl);
+    const src = this.getSourceById(sourceId);
+    if (!src.getVideoList) return [];
+    return src.getVideoList(this.createContext(), url);
+  }
+
+  async getHtmlContent(name, encodedUrl) {
+    const { sourceId, url } = decodeSourceLink(encodedUrl);
+    const src = this.getSourceById(sourceId);
+    if (!src.getHtmlContent) return "";
+    return src.getHtmlContent(this.createContext(), name, url);
+  }
+
+  getFilterList() {
+    const all = this.getAllSources();
+    const options = [{ type_name: "SelectOption", name: "All Enabled Sources", value: "all" }];
+    for (const src of all) {
+      options.push({
+        type_name: "SelectOption",
+        name: src.name,
+        value: src.id,
+      });
+    }
+    return [
+      {
+        type_name: "SelectFilter",
+        name: "Source",
+        state: 0,
+        values: options,
+      },
+    ];
+  }
+
+  getSourcePreferences() {
+    const all = this.getAllSources();
+    const entries = all.map((s) => s.name);
+    const entryValues = all.map((s) => s.id);
+    const defaultEnabled = all
+      .filter((s) => s.enabledByDefault !== false)
+      .map((s) => s.id);
+
+    return [
+      {
+        key: `${this.prefPrefix}_enabled_sources`,
+        multiSelectListPreference: {
+          title: "Enabled Sources",
+          summary: "Choose which sources this extension scrapes",
+          entries,
+          entryValues,
+          values: defaultEnabled,
+        },
+      },
+      {
+        key: `${this.prefPrefix}_browse_source`,
+        listPreference: {
+          title: "Browse / Popular Source",
+          summary: "Aggregate all enabled sources or browse a single primary source",
+          valueIndex: 0,
+          entries: ["All Enabled Sources", ...entries],
+          entryValues: ["all", ...entryValues],
+        },
+      },
+      {
+        key: `${this.prefPrefix}_tag_source_name`,
+        switchPreferenceCompat: {
+          title: "Show Source Tag on Titles",
+          summary: "Prefix titles with [Source Name] to distinguish results",
+          value: true,
+        },
+      },
+      {
+        key: `${this.prefPrefix}_custom_sources`,
+        editTextPreference: {
+          title: "Custom Sources (JSON)",
+          summary: "Optional JSON array of declarative CSS-selector source configs",
+          value: "",
+          dialogTitle: "Custom Sources JSON",
+          dialogMessage:
+            'Paste a JSON array of source objects with id, name, baseUrl, popularUrl, searchUrl, listSelectors, detailSelectors.',
+          text: "",
+        },
+      },
+    ];
+  }
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    MultiSourceProvider,
+    createDeclarativeAdapter,
+    encodeSourceLink,
+    decodeSourceLink,
+    resolveUrl,
+  };
+}

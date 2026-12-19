@@ -1,0 +1,11 @@
+{
+  "name": "anymex-multisource-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multi-source Mangayomi JS extensions (Anime, Manga, Novel) for AnymeX on iOS",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node test/run_tests.js",
+    "test:live": "node test/test_reanime_live.js && node test/test_mangadex_live.js"
+  }
+}

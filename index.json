@@ -1,0 +1,21 @@
+[
+  {
+    "id": 901002,
+    "name": "MultiSource Manga",
+    "lang": "en",
+    "baseUrl": "https://multisource.local",
+    "apiUrl": "",
+    "iconUrl": "https://raw.githubusercontent.com/RyanYuuki/AnymeX/main/logo.png",
+    "typeSource": "single",
+    "itemType": 0,
+    "isManga": true,
+    "isNsfw": false,
+    "version": "0.1.0",
+    "dateFormat": "",
+    "dateFormatLocale": "",
+    "pkgPath": "manga/src/en/multisource_manga.js",
+    "appMinVerReq": "0.5.0",
+    "sourceCodeLanguage": 1,
+    "sourceCodeUrl": "https://raw.githubusercontent.com/jasonperalta-code/AnymeX/main/javascript/manga/src/en/multisource_manga.js"
+  }
+]
