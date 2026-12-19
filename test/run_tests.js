@@ -1,0 +1,300 @@
+#!/usr/bin/env node
+"use strict";
+
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const ROOT = path.resolve(__dirname, "..");
+
+/**
+ * Minimal Mangayomi Document / Element mock for local testing of HTML scrapers.
+ * Supports tag/class selectors like "article.anime-card", ".title", "a", "img", "video source".
+ */
+class MockElement {
+  constructor(tag, attrs, innerHtml) {
+    this.tag = tag.toLowerCase();
+    this.attrs = attrs;
+    this.innerHtml = innerHtml;
+    this.outerHtml = `<${tag}>${innerHtml}</${tag}>`;
+  }
+
+  get text() {
+    return this.innerHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  attr(name) {
+    return this.attrs[name] || "";
+  }
+
+  select(selector) {
+    return new MockDocument(this.innerHtml).select(selector);
+  }
+
+  selectFirst(selector) {
+    return this.select(selector)[0] || null;
+  }
+}
+
+class MockDocument {
+  constructor(html) {
+    this.html = html || "";
+  }
+
+  select(selector) {
+    // Handle descendant selectors by taking the last simple token for our mock fixtures
+    const parts = selector.trim().split(/\s+/);
+    const token = parts[parts.length - 1];
+    const [tagPart, classPart] = token.split(".");
+    const tagRegex = tagPart ? tagPart : "[a-zA-Z0-9]+";
+    const re = new RegExp(
+      `<(${tagRegex})([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/\\1>)`,
+      "gi"
+    );
+
+    const results = [];
+    let m;
+    while ((m = re.exec(this.html)) !== null) {
+      re.lastIndex = m.index + 1;
+      const tag = m[1];
+      const attrStr = m[2] || "";
+      const inner = m[3] || "";
+      const attrs = {};
+      const attrRe = /([a-zA-Z0-9_-]+)=["']([^"']*)["']/g;
+      let am;
+      while ((am = attrRe.exec(attrStr)) !== null) {
+        attrs[am[1]] = am[2];
+      }
+      if (classPart) {
+        const classes = (attrs.class || "").split(/\s+/);
+        if (!classes.includes(classPart)) continue;
+      }
+      results.push(new MockElement(tag, attrs, inner));
+    }
+    return results;
+  }
+
+  selectFirst(selector) {
+    return this.select(selector)[0] || null;
+  }
+}
+
+function loadExtensionBundle(relPath, mockResponses, initialPrefs) {
+  const code = fs.readFileSync(path.join(ROOT, relPath), "utf8");
+  const prefStore = Object.assign({}, initialPrefs || {});
+
+  class MProvider {
+    constructor() {
+      this.source = {};
+    }
+  }
+
+  class Client {
+    async get(url) {
+      if (!(url in mockResponses)) {
+        throw new Error(`Unexpected GET ${url}`);
+      }
+      return { statusCode: 200, body: mockResponses[url] };
+    }
+  }
+
+  class SharedPreferences {
+    get(key) {
+      return key in prefStore ? prefStore[key] : null;
+    }
+  }
+
+  const sandbox = {
+    MProvider,
+    Client,
+    Document: MockDocument,
+    SharedPreferences,
+    console,
+    JSON,
+    encodeURIComponent,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${code}\n;globalThis.__ext = new DefaultExtension(); globalThis.__sources = mangayomiSources;`,
+    sandbox
+  );
+
+  return { ext: sandbox.__ext, meta: sandbox.__sources[0], prefStore };
+}
+
+async function testAnimeBundle() {
+  const mocks = {
+    "https://example-anime.invalid/popular?page=1": `
+      <article class="anime-card">
+        <a href="/show/1"><span class="title">Sky Odyssey</span><img src="/img/1.jpg" /></a>
+      </article>
+      <a class="next-page" href="/popular?page=2">Next</a>
+    `,
+    "https://api.example-anime.invalid/v1/popular?page=1": JSON.stringify({
+      items: [{ id: "a42", title: "Star Blade", cover: "https://cdn.test/42.jpg" }],
+      hasNextPage: false,
+    }),
+    "https://api.example-anime.invalid/v1/anime/a42": JSON.stringify({
+      title: "Star Blade",
+      description: "Sci-fi action",
+      studio: "Studio Test",
+      status: 0,
+      genres: ["Action", "Sci-Fi"],
+      episodes: [{ id: "ep1", number: 1, title: "Episode 1" }],
+    }),
+    "https://api.example-anime.invalid/v1/episodes/ep1/streams": JSON.stringify({
+      streams: [{ url: "https://stream.test/ep1.m3u8", quality: "1080p" }],
+    }),
+  };
+
+  // 1. Both mock sources enabled -> aggregates results from both
+  const { ext, meta, prefStore } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_enabled_sources: ["anime_html_template", "anime_json_template"],
+    }
+  );
+  assert.strictEqual(meta.itemType, 1);
+
+  const prefs = ext.getSourcePreferences();
+  assert.strictEqual(prefs.length, 4);
+  assert.ok(prefs[0].multiSelectListPreference);
+
+  const popBoth = await ext.getPopular(1);
+  assert.strictEqual(popBoth.list.length, 2);
+  assert.strictEqual(popBoth.hasNextPage, true);
+  assert.ok(popBoth.list[0].name.startsWith("[Example HTML Anime Source]"));
+  assert.ok(popBoth.list[1].name.startsWith("[Example JSON API Anime Source]"));
+
+  // 2. User disables HTML source via preferences -> only JSON source is scraped
+  prefStore["anymex_ms_anime_enabled_sources"] = ["anime_json_template"];
+  const popOne = await ext.getPopular(1);
+  assert.strictEqual(popOne.list.length, 1);
+  assert.strictEqual(popOne.list[0].name, "[Example JSON API Anime Source] Star Blade");
+
+  // 3. Detail & VideoList route automatically back to anime_json_template
+  const detail = await ext.getDetail(popOne.list[0].link);
+  assert.strictEqual(detail.name, "Star Blade");
+  assert.strictEqual(detail.chapters.length, 1);
+
+  const videos = await ext.getVideoList(detail.chapters[0].url);
+  assert.strictEqual(videos.length, 1);
+  assert.strictEqual(videos[0].url, "https://stream.test/ep1.m3u8");
+  console.log("PASS: Anime multi-source bundle");
+}
+
+async function testMangaBundleAndCustomJsonSource() {
+  const customSources = [
+    {
+      id: "my_custom_manga",
+      name: "My Custom Manga Site",
+      baseUrl: "https://custom-manga.test",
+      popularUrl: "/hot?p={page}",
+      listSelectors: {
+        item: "div.card",
+        title: ".name",
+        link: "a",
+        image: "img",
+      },
+      detailSelectors: {
+        title: "h1.heading",
+        description: ".desc",
+        chapterItem: ".ch a",
+      },
+      pageSelectors: {
+        image: ".pages img",
+      },
+    },
+  ];
+
+  const mocks = {
+    "https://custom-manga.test/hot?p=1": `
+      <div class="card"><a href="/m/99"><span class="name">Blade Runner Manga</span><img src="/c/99.png" /></a></div>
+    `,
+    "https://custom-manga.test/m/99": `
+      <h1 class="heading">Blade Runner Manga</h1>
+      <div class="desc">Cyberpunk story</div>
+      <div class="ch"><a href="/m/99/ch-1">Chapter 1</a></div>
+    `,
+    "https://custom-manga.test/m/99/ch-1": `
+      <div class="pages"><img src="/p/1.jpg" /><img src="/p/2.jpg" /></div>
+    `,
+  };
+
+  const { ext, meta } = loadExtensionBundle(
+    "javascript/manga/src/en/multisource_manga.js",
+    mocks,
+    {
+      anymex_ms_manga_custom_sources: JSON.stringify(customSources),
+      anymex_ms_manga_enabled_sources: ["my_custom_manga"],
+    }
+  );
+  assert.strictEqual(meta.itemType, 0);
+
+  const pop = await ext.getPopular(1);
+  assert.strictEqual(pop.list.length, 1);
+  assert.strictEqual(pop.list[0].name, "[My Custom Manga Site] Blade Runner Manga");
+
+  const detail = await ext.getDetail(pop.list[0].link);
+  assert.strictEqual(detail.name, "Blade Runner Manga");
+  assert.strictEqual(detail.chapters.length, 1);
+
+  const pages = await ext.getPageList(detail.chapters[0].url);
+  assert.strictEqual(pages.length, 2);
+  assert.strictEqual(pages[0].url, "https://custom-manga.test/p/1.jpg");
+  console.log("PASS: Manga bundle + runtime Custom JSON source");
+}
+
+async function testNovelBundleAndFilterOverride() {
+  const mocks = {
+    "https://api.example-novel.invalid/v1/novels/search?q=dragon&page=1": JSON.stringify({
+      items: [{ id: "n7", title: "Dragon Heir", cover: "" }],
+      hasNextPage: false,
+    }),
+    "https://api.example-novel.invalid/v1/novels/n7": JSON.stringify({
+      title: "Dragon Heir",
+      description: "Fantasy novel",
+      author: "A. Author",
+      chapters: [{ id: "c1", number: 1, title: "Prologue" }],
+    }),
+    "https://api.example-novel.invalid/v1/chapters/c1": JSON.stringify({
+      title: "Prologue",
+      html: "<p>Once upon a time...</p>",
+    }),
+  };
+
+  const { ext, meta } = loadExtensionBundle(
+    "javascript/novel/src/en/multisource_novel.js",
+    mocks,
+    {}
+  );
+  assert.strictEqual(meta.itemType, 2);
+
+  // Use Search Filter sheet to pick only novel_json_template
+  const filters = ext.getFilterList();
+  const jsonIdx = filters[0].values.findIndex((v) => v.value === "novel_json_template");
+  assert.ok(jsonIdx > 0);
+  filters[0].state = jsonIdx;
+
+  const searchRes = await ext.search("dragon", 1, filters);
+  assert.strictEqual(searchRes.list.length, 1);
+
+  const detail = await ext.getDetail(searchRes.list[0].link);
+  assert.strictEqual(detail.chapters.length, 1);
+
+  const html = await ext.getHtmlContent("Prologue", detail.chapters[0].url);
+  assert.ok(html.includes("<p>Once upon a time...</p>"));
+  console.log("PASS: Novel bundle + Search filter source override");
+}
+
+(async () => {
+  await testAnimeBundle();
+  await testMangaBundleAndCustomJsonSource();
+  await testNovelBundleAndFilterOverride();
+  console.log("\nAll multi-source Mangayomi JS tests passed!");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
