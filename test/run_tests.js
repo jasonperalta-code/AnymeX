@@ -99,9 +99,31 @@ function loadExtensionBundle(relPath, mockResponses, initialPrefs) {
     }
   }
 
+  let extRef = null;
+  let prefLookupDepth = 0;
+
   class SharedPreferences {
     get(key) {
-      return key in prefStore ? prefStore[key] : null;
+      if (key in prefStore) return prefStore[key];
+      prefLookupDepth += 1;
+      if (prefLookupDepth > 2) {
+        throw new Error(`Infinite recursion in SharedPreferences.get("${key}")`);
+      }
+      try {
+        // Mirror AnymeX's getSourcePreferenceEntry(): uninitialized keys call getSourcePreferences()
+        const defs = extRef.getSourcePreferences();
+        const entry = defs.find((d) => d.key === key);
+        if (!entry) return null;
+        if (entry.listPreference) {
+          return entry.listPreference.entryValues[entry.listPreference.valueIndex];
+        }
+        if (entry.switchPreferenceCompat) return entry.switchPreferenceCompat.value;
+        if (entry.editTextPreference) return entry.editTextPreference.value;
+        if (entry.multiSelectListPreference) return entry.multiSelectListPreference.values;
+        return null;
+      } finally {
+        prefLookupDepth -= 1;
+      }
     }
   }
 
@@ -119,6 +141,7 @@ function loadExtensionBundle(relPath, mockResponses, initialPrefs) {
     `${code}\n;globalThis.__ext = new DefaultExtension(); globalThis.__sources = mangayomiSources;`,
     sandbox
   );
+  extRef = sandbox.__ext;
 
   return { ext: sandbox.__ext, meta: sandbox.__sources[0], prefStore };
 }

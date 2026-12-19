@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 2,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "novel/src/en/multisource_novel.js",
@@ -252,9 +252,26 @@ class MultiSourceProvider extends MProvider {
     return `anymex_ms_${this.mediaKind}`;
   }
 
+  get supportsLatest() {
+    return true;
+  }
+
+  getHeaders(_url) {
+    return {};
+  }
+
+  safePrefGet(key, fallback) {
+    try {
+      const val = this.prefs.get(key);
+      return val === null || val === undefined ? fallback : val;
+    } catch (_err) {
+      return fallback;
+    }
+  }
+
   getAllSources() {
     const sources = [...this.builtInSources];
-    const customJson = this.prefs.get(`${this.prefPrefix}_custom_sources`);
+    const customJson = this.safePrefGet(`${this.prefPrefix}_custom_sources`, "");
     if (customJson && typeof customJson === "string" && customJson.trim().length > 0) {
       try {
         const parsed = JSON.parse(customJson);
@@ -278,7 +295,7 @@ class MultiSourceProvider extends MProvider {
       return match ? [match] : all;
     }
 
-    const enabledIds = this.prefs.get(`${this.prefPrefix}_enabled_sources`);
+    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources`, null);
     if (Array.isArray(enabledIds) && enabledIds.length > 0) {
       const filtered = all.filter((s) => enabledIds.includes(s.id));
       if (filtered.length > 0) return filtered;
@@ -289,7 +306,7 @@ class MultiSourceProvider extends MProvider {
 
   getBrowseSources() {
     const enabled = this.getEnabledSources();
-    const browseMode = this.prefs.get(`${this.prefPrefix}_browse_source`);
+    const browseMode = this.safePrefGet(`${this.prefPrefix}_browse_source`, "all");
     if (browseMode && browseMode !== "all") {
       const match = enabled.find((s) => s.id === browseMode);
       if (match) return [match];
@@ -298,8 +315,8 @@ class MultiSourceProvider extends MProvider {
   }
 
   getTagPrefixEnabled() {
-    const val = this.prefs.get(`${this.prefPrefix}_tag_source_name`);
-    return val === null || val === undefined ? true : Boolean(val);
+    const val = this.safePrefGet(`${this.prefPrefix}_tag_source_name`, true);
+    return Boolean(val);
   }
 
   getSourceById(sourceId) {
@@ -441,7 +458,10 @@ class MultiSourceProvider extends MProvider {
   }
 
   getSourcePreferences() {
-    const all = this.getAllSources();
+    // IMPORTANT: Never call SharedPreferences.get() inside getSourcePreferences().
+    // AnymeX's JsPreferences resolves uninitialized keys by invoking getSourcePreferences(),
+    // so calling prefs.get() here triggers infinite recursion and crashes on iOS.
+    const all = this.builtInSources;
     const entries = all.map((s) => s.name);
     const entryValues = all.map((s) => s.id);
     const defaultEnabled = all
