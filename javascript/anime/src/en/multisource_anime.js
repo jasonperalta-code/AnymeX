@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.1.8",
+  "version": "0.1.9",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -356,6 +356,7 @@ class MultiSourceProvider extends MProvider {
   async runAcrossSources(sources, fn) {
     const ctx = this.createContext();
     const combined = [];
+    const errors = [];
     let hasNextPage = false;
 
     for (const src of sources) {
@@ -368,8 +369,14 @@ class MultiSourceProvider extends MProvider {
           hasNextPage = true;
         }
       } catch (err) {
-        console.log(`[MultiSource:${this.mediaKind}] Source "${src.id}" failed: ${err}`);
+        const msg = err && err.message ? err.message : String(err);
+        errors.push(`${src.id}: ${msg}`);
+        console.log(`[MultiSource:${this.mediaKind}] Source "${src.id}" failed: ${msg}`);
       }
+    }
+
+    if (combined.length === 0 && errors.length > 0) {
+      throw new Error(`All sources failed (${errors.join(" | ")})`);
     }
 
     return { list: combined, hasNextPage };
@@ -955,18 +962,27 @@ const ANIME_SOURCES = [
     },
     async getPopular(ctx) {
       const res = await ctx.client.get(`${this.baseUrl}/popular.php`, this._headers());
-      return this._parseList(res.body);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`HTTP ${res.statusCode}`);
+      }
+      return this._parseList(res.body || "");
     },
     async getLatestUpdates(ctx) {
       const res = await ctx.client.get(`${this.baseUrl}/new.php`, this._headers());
-      return this._parseList(res.body);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`HTTP ${res.statusCode}`);
+      }
+      return this._parseList(res.body || "");
     },
     async search(ctx, query) {
       const res = await ctx.client.get(
-        `${this.baseUrl}/search.php?s=${encodeURIComponent(query)}`,
+        `${this.baseUrl}/search.php?s=${encodeURIComponent(query || "")}`,
         this._headers()
       );
-      return this._parseList(res.body);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`HTTP ${res.statusCode}`);
+      }
+      return this._parseList(res.body || "");
     },
     async getDetail(ctx, url) {
       const res = await ctx.client.get(url, this._headers());
@@ -1122,8 +1138,10 @@ const ANIME_SOURCES = [
         const href = getHtmlAttr(tag, "href");
         const slugMatch = href.match(/^\/series\/([^/?#]+)/);
         if (!slugMatch || seen.has(slugMatch[1])) continue;
-        const strong = m[0].match(/<strong[^>]*>([\s\S]*?)<\/strong>/i);
-        const title = strong ? stripHtmlTags(strong[1]) : slugMatch[1].replace(/-/g, " ");
+        const heading =
+          m[0].match(/<h2[^>]*>([\s\S]*?)<\/h2>/i) ||
+          m[0].match(/<strong[^>]*>([\s\S]*?)<\/strong>/i);
+        const title = heading ? stripHtmlTags(heading[1]) : slugMatch[1].replace(/-/g, " ");
         const imgTag = (m[0].match(/<img\b[^>]*>/i) || [""])[0];
         const imgSrc = getHtmlAttr(imgTag, "src");
         const imageUrl = imgSrc
@@ -1160,18 +1178,27 @@ const ANIME_SOURCES = [
     async getPopular(ctx, page) {
       const p = page > 1 ? `?page=${page}` : "";
       const res = await ctx.client.get(`${this.baseUrl}/popular-series${p}`, this._headers());
-      return this._parseSeriesList(res.body);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`HTTP ${res.statusCode}`);
+      }
+      return this._parseSeriesList(res.body || "");
     },
     async getLatestUpdates(ctx) {
       const res = await ctx.client.get(`${this.baseUrl}/releases`, this._headers());
-      return this._parseSeriesList(res.body);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`HTTP ${res.statusCode}`);
+      }
+      return this._parseSeriesList(res.body || "");
     },
     async search(ctx, query) {
       const res = await ctx.client.get(
-        `${this.baseUrl}/search/?q=${encodeURIComponent(query)}`,
+        `${this.baseUrl}/search/?q=${encodeURIComponent(query || "")}`,
         this._headers()
       );
-      return this._parseSeriesList(res.body);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`HTTP ${res.statusCode}`);
+      }
+      return this._parseSeriesList(res.body || "");
     },
     async getDetail(ctx, url) {
       const res = await ctx.client.get(url, this._headers());

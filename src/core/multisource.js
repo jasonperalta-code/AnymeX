@@ -338,6 +338,7 @@ class MultiSourceProvider extends MProvider {
   async runAcrossSources(sources, fn) {
     const ctx = this.createContext();
     const combined = [];
+    const errors = [];
     let hasNextPage = false;
 
     for (const src of sources) {
@@ -350,8 +351,14 @@ class MultiSourceProvider extends MProvider {
           hasNextPage = true;
         }
       } catch (err) {
-        console.log(`[MultiSource:${this.mediaKind}] Source "${src.id}" failed: ${err}`);
+        const msg = err && err.message ? err.message : String(err);
+        errors.push(`${src.id}: ${msg}`);
+        console.log(`[MultiSource:${this.mediaKind}] Source "${src.id}" failed: ${msg}`);
       }
+    }
+
+    if (combined.length === 0 && errors.length > 0) {
+      throw new Error(`All sources failed (${errors.join(" | ")})`);
     }
 
     return { list: combined, hasNextPage };
