@@ -10,7 +10,7 @@ const REPO_RAW_BASE = (
   "https://raw.githubusercontent.com/jasonperalta-code/AnymeX/main"
 ).replace(/\/+$/, "");
 
-const VERSION = "0.1.9";
+const VERSION = "0.2.0";
 
 const TARGETS = [
   {

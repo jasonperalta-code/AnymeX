@@ -148,30 +148,26 @@ function loadExtensionBundle(relPath, mockResponses, initialPrefs) {
 
 async function testAnimeBundle() {
   const mocks = {
-    "https://example-anime.invalid/popular?page=1": `
-      <article class="anime-card">
-        <a href="/show/1"><span class="title">Sky Odyssey</span><img src="/img/1.jpg" /></a>
-      </article>
-      <a class="next-page" href="/popular?page=2">Next</a>
+    "https://animeheaven.me/popular.php": `
+      <a href="anime.php?abc12"><img src="image.php?img1" alt="Sky Odyssey"></a>
     `,
-    "https://api.example-anime.invalid/v1/popular?page=1": JSON.stringify({
-      items: [{ id: "a42", title: "Star Blade", cover: "https://cdn.test/42.jpg" }],
-      hasNextPage: false,
-    }),
-    "https://api.example-anime.invalid/v1/anime/a42": JSON.stringify({
-      title: "Star Blade",
-      description: "Sci-fi action",
-      studio: "Studio Test",
-      status: 0,
-      genres: ["Action", "Sci-Fi"],
-      episodes: [{ id: "ep1", number: 1, title: "Episode 1" }],
-    }),
-    "https://api.example-anime.invalid/v1/episodes/ep1/streams": JSON.stringify({
-      streams: [{ url: "https://stream.test/ep1.m3u8", quality: "1080p" }],
-    }),
+    "https://www.animegg.org/popular-series": `
+      <a href="/series/star-blade">Star Blade</a>
+    `,
+    "https://www.animegg.org/series/star-blade": `
+      <h1>Star Blade</h1>
+      <p class="ptext">Space opera</p>
+      <li><a class="anm_det_pop" href="/star-blade-episode-1"><strong>Star Blade Episode 1</strong><i class="anititle">Episode 1</i><span class="btn-subbed">SUB</span></a></li>
+    `,
+    "https://www.animegg.org/star-blade-episode-1": `
+      <a data-toggle="tab" data-id="9001" data-mirror="Animegg" data-version="subbed"></a>
+    `,
+    "https://www.animegg.org/embed/9001": `
+      <script>var videoSources = [{file: "/play/9001/video.mp4", label: "1080p", isBk: false}];</script>
+    `,
   };
 
-  // 1. Both mock sources enabled -> aggregates results from both
+  // 1. Stale invalid template IDs automatically fall back to default working sources (AnimeHeaven + AnimeGG)
   const { ext, meta, prefStore } = loadExtensionBundle(
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
@@ -189,17 +185,16 @@ async function testAnimeBundle() {
 
   const popBoth = await ext.getPopular(1);
   assert.strictEqual(popBoth.list.length, 2);
-  assert.strictEqual(popBoth.hasNextPage, true);
-  assert.ok(popBoth.list[0].name.startsWith("[Example HTML Anime Source]"));
-  assert.ok(popBoth.list[1].name.startsWith("[Example JSON API Anime Source]"));
+  assert.ok(popBoth.list[0].name.startsWith("[AnimeHeaven]"));
+  assert.ok(popBoth.list[1].name.startsWith("[AnimeGG]"));
 
-  // 2. User disables HTML source via preferences -> only JSON source is scraped
-  prefStore["anymex_ms_anime_enabled_sources"] = ["anime_json_template"];
+  // 2. User disables AnimeHeaven via preferences -> only AnimeGG is scraped
+  prefStore["anymex_ms_anime_enabled_sources"] = ["animegg"];
   const popOne = await ext.getPopular(1);
   assert.strictEqual(popOne.list.length, 1);
-  assert.strictEqual(popOne.list[0].name, "[Example JSON API Anime Source] Star Blade");
+  assert.strictEqual(popOne.list[0].name, "[AnimeGG] Star Blade");
 
-  // 3. Detail & VideoList route automatically back to anime_json_template
+  // 3. Detail & VideoList route automatically back to animegg
   const detail = await ext.getDetail(popOne.list[0].link);
   assert.strictEqual(detail.name, "Star Blade");
   assert.strictEqual(detail.chapters.length, 1);
@@ -214,7 +209,7 @@ async function testAnimeBundle() {
 
   const videos = await ext.getVideoList(detail.chapters[0].url);
   assert.strictEqual(videos.length, 1);
-  assert.strictEqual(videos[0].url, "https://stream.test/ep1.m3u8");
+  assert.strictEqual(videos[0].url, "https://www.animegg.org/play/9001/video.mp4");
   console.log("PASS: Anime multi-source bundle");
 }
 

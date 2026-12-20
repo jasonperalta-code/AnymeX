@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.1.9",
+  "version": "0.2.0",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -1819,113 +1819,6 @@ const ANIME_SOURCES = [
       }
       const data = JSON.parse(res.body);
       return extractAnivexaVideos(data, url, ctx.client);
-    },
-  },
-  createDeclarativeAdapter({
-    id: "anime_html_template",
-    name: "Example HTML Anime Source",
-    baseUrl: "https://example-anime.invalid",
-    lang: "en",
-    enabledByDefault: false,
-    popularUrl: "/popular?page={page}",
-    latestUrl: "/latest?page={page}",
-    searchUrl: "/search?q={query}&page={page}",
-    listSelectors: {
-      item: "article.anime-card",
-      title: ".title",
-      link: "a",
-      image: "img",
-      nextPage: "a.next-page",
-    },
-    detailSelectors: {
-      title: "h1.anime-title",
-      description: ".synopsis",
-      image: ".poster img",
-      genre: ".genres a",
-      chapterItem: ".episode-list li a",
-      chapterName: "",
-      chapterLink: "",
-    },
-    videoSelectors: {
-      video: "video source",
-      videoAttr: "src",
-    },
-  }),
-  {
-    id: "anime_json_template",
-    name: "Example JSON API Anime Source",
-    baseUrl: "https://api.example-anime.invalid",
-    lang: "en",
-    enabledByDefault: false,
-
-    async getPopular(ctx, page) {
-      const res = await ctx.client.get(`${this.baseUrl}/v1/popular?page=${page}`);
-      const data = JSON.parse(res.body);
-      return {
-        list: (data.items || []).map((item) => ({
-          name: item.title,
-          link: `${this.baseUrl}/v1/anime/${item.id}`,
-          imageUrl: item.cover || "",
-        })),
-        hasNextPage: Boolean(data.hasNextPage),
-      };
-    },
-
-    async getLatestUpdates(ctx, page) {
-      const res = await ctx.client.get(`${this.baseUrl}/v1/latest?page=${page}`);
-      const data = JSON.parse(res.body);
-      return {
-        list: (data.items || []).map((item) => ({
-          name: item.title,
-          link: `${this.baseUrl}/v1/anime/${item.id}`,
-          imageUrl: item.cover || "",
-        })),
-        hasNextPage: Boolean(data.hasNextPage),
-      };
-    },
-
-    async search(ctx, query, page) {
-      const res = await ctx.client.get(
-        `${this.baseUrl}/v1/search?q=${encodeURIComponent(query)}&page=${page}`
-      );
-      const data = JSON.parse(res.body);
-      return {
-        list: (data.items || []).map((item) => ({
-          name: item.title,
-          link: `${this.baseUrl}/v1/anime/${item.id}`,
-          imageUrl: item.cover || "",
-        })),
-        hasNextPage: Boolean(data.hasNextPage),
-      };
-    },
-
-    async getDetail(ctx, url) {
-      const res = await ctx.client.get(url);
-      const data = JSON.parse(res.body);
-      return {
-        name: data.title || "",
-        imageUrl: data.cover || "",
-        description: data.description || "",
-        author: data.studio || "",
-        status: data.status ?? 5,
-        genre: data.genres || [],
-        chapters: (data.episodes || []).map((ep) => ({
-          name: ep.title || `Episode ${ep.number}`,
-          url: `${this.baseUrl}/v1/episodes/${ep.id}/streams`,
-          dateUpload: ep.releasedAt ? `${ep.releasedAt}` : "",
-        })),
-      };
-    },
-
-    async getVideoList(ctx, url) {
-      const res = await ctx.client.get(url);
-      const data = JSON.parse(res.body);
-      return (data.streams || []).map((s) => ({
-        url: s.url,
-        originalUrl: s.url,
-        quality: s.quality || "Default",
-        headers: s.headers || { Referer: `${this.baseUrl}/` },
-      }));
     },
   },
 ];
