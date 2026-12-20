@@ -178,11 +178,13 @@ async function testAnimeBundle() {
   assert.strictEqual(meta.itemType, 1);
 
   const prefs = ext.getSourcePreferences();
-  assert.strictEqual(prefs.length, 11);
+  assert.strictEqual(prefs.length, 13);
   assert.ok(prefs[0].multiSelectListPreference);
+  assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_preferred_quality"));
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_reanime_api_url"));
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_anivexa_api_url"));
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_kwik_cookie"));
+  assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_subsplease_resolver_url"));
 
   const popBoth = await ext.getPopular(1);
   assert.strictEqual(popBoth.list.length, 2);
@@ -400,11 +402,11 @@ async function testFlixCloudEncryptedManifest() {
   assert.strictEqual(videos.length, 2);
   assert.strictEqual(
     videos[0].url,
-    "https://fetch1.flixcloud.cc/_v7/enc123/720p/index.m3u8"
+    "https://fetch1.flixcloud.cc/_v7/enc123/1080p/index.m3u8"
   );
   assert.strictEqual(
     videos[1].url,
-    "https://fetch1.flixcloud.cc/_v7/enc123/1080p/index.m3u8"
+    "https://fetch1.flixcloud.cc/_v7/enc123/720p/index.m3u8"
   );
   assert.strictEqual(videos[0].originalUrl, manifestUrl);
   console.log("PASS: Re:ANIME FlixCloud encrypted manifest decryption");
@@ -771,6 +773,134 @@ async function testAnimePaheSource() {
   console.log("PASS: AnimePahe + Kwik source (search + detail + packer + cookies)");
 }
 
+async function testSubsPleaseAndHttpsQualityPipeline() {
+  const subsPleaseSearch = JSON.stringify({
+    "Sousou no Frieren - 28": {
+      show: "Sousou no Frieren",
+      episode: "28",
+      image_url: "/wp-content/uploads/2023/09/138006.jpg",
+      page: "sousou-no-frieren",
+      downloads: [
+        { res: "480", magnet: "magnet:?xt=urn:btih:AAA480" },
+        { res: "720", magnet: "magnet:?xt=urn:btih:BBB720" },
+        { res: "1080", magnet: "magnet:?xt=urn:btih:CCC1080" },
+      ],
+    },
+  });
+
+  const subsPleaseShowApi = JSON.stringify({
+    episode: {
+      "Sousou no Frieren - 28": {
+        show: "Sousou no Frieren",
+        episode: "28",
+        release_date: "Sun, 20 Dec 2026 11:22:53 -0400",
+        downloads: [
+          { res: "480", magnet: "magnet:?xt=urn:btih:AAA480", torrent: "https://nyaa.si/view/1/torrent" },
+          { res: "720", magnet: "magnet:?xt=urn:btih:BBB720", torrent: "https://nyaa.si/view/2/torrent" },
+          { res: "1080", magnet: "magnet:?xt=urn:btih:CCC1080", torrent: "https://nyaa.si/view/3/torrent" },
+        ],
+      },
+    },
+  });
+
+  const masterM3u8 = [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=854x480",
+    "480p/index.m3u8",
+    "#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720",
+    "720p/index.m3u8",
+    "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080",
+    "1080p/index.m3u8",
+  ].join("\n");
+
+  const mocks = {
+    "https://subsplease.org/api/?f=search&tz=UTC&s=Frieren": subsPleaseSearch,
+    "https://subsplease.org/shows/sousou-no-frieren/": `
+      <h1 class="entry-title">Sousou no Frieren</h1>
+      <div class="series-syn">After a ten-year journey.</div>
+      <img class="img-responsive img-center" src="/wp-content/uploads/2023/09/138006.jpg" />
+      <table id="show-release-table" sid="620"></table>
+    `,
+    "https://subsplease.org/api/?f=show&tz=UTC&sid=620": subsPleaseShowApi,
+    // Custom HTTPS resolver returning 1080p/720p/480p + a decoy magnet that must be stripped
+    "https://bridge.example/resolve?show=Sousou%20no%20Frieren&episode=28&res=1080&hash=CCC1080":
+      JSON.stringify({
+        streams: [
+          { url: "https://cdn.example/frieren/28/master.m3u8", quality: "SubsPlease" },
+          { url: "magnet:?xt=urn:btih:DECOY", quality: "P2P Decoy" },
+          { url: "http://insecure.example/28.mp4", quality: "Insecure HTTP" },
+        ],
+      }),
+    "https://bridge.example/resolve?show=Sousou%20no%20Frieren&episode=28&res=720&hash=BBB720":
+      JSON.stringify({ url: "https://cdn.example/frieren/28/direct-720p.mp4", quality: "SubsPlease - 720p" }),
+    "https://bridge.example/resolve?show=Sousou%20no%20Frieren&episode=28&res=480&hash=AAA480":
+      JSON.stringify({ url: "https://cdn.example/frieren/28/direct-480p.mp4", quality: "SubsPlease - 480p" }),
+    "https://cdn.example/frieren/28/master.m3u8": masterM3u8,
+    // Zero-config fallback mocks (AnimeGG)
+    "https://www.animegg.org/search/?q=Sousou%20no%20Frieren": `
+      <a href="/series/sousou-no-frieren">Sousou no Frieren</a>
+    `,
+    "https://www.animegg.org/series/sousou-no-frieren": `
+      <h1>Sousou no Frieren</h1>
+      <li><a class="anm_det_pop" href="/sousou-no-frieren-episode-28"><strong>Sousou no Frieren Episode 28</strong><i class="anititle">Episode 28</i><span class="btn-subbed">SUB</span></a></li>
+    `,
+    "https://www.animegg.org/sousou-no-frieren-episode-28": `
+      <a data-toggle="tab" data-id="2801" data-mirror="Animegg" data-version="subbed"></a>
+    `,
+    "https://www.animegg.org/embed/2801": `
+      <script>var videoSources = [
+        {file: "/play/2801/480.mp4", label: "480p", isBk: false},
+        {file: "/play/2801/1080.mp4", label: "1080p", isBk: false}
+      ];</script>
+    `,
+  };
+
+  // 1. Test HTTPS resolver mode + HLS master variant expansion + Preferred Quality = 720p
+  const { ext, prefStore } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_enabled_sources_v4: ["subsplease"],
+      anymex_ms_anime_subsplease_resolver_url: "https://bridge.example",
+      anymex_ms_anime_preferred_quality: "720",
+    }
+  );
+
+  const search = await ext.search("Frieren", 1, []);
+  assert.strictEqual(search.list.length, 1);
+  assert.strictEqual(search.list[0].name, "Sousou no Frieren");
+
+  const detail = await ext.getDetail(search.list[0].link);
+  assert.strictEqual(detail.name, "Sousou no Frieren");
+  assert.strictEqual(detail.chapters.length, 1);
+  assert.ok(detail.chapters[0].scanlator.includes("1080p / 720p / 480p"));
+
+  const videos720 = await ext.getVideoList(detail.chapters[0].url);
+  assert.ok(videos720.length >= 4);
+  // Strictly HTTPS-only (no magnet, no .torrent, no http://)
+  assert.ok(videos720.every((v) => v.url.startsWith("https://")));
+  // Preferred quality 720p must be first
+  assert.ok(videos720[0].quality.includes("720p"), `Expected 720p first, got ${videos720[0].quality}`);
+  // Expanded HLS variants should include 1080p, 720p, 480p
+  assert.ok(videos720.some((v) => v.url === "https://cdn.example/frieren/28/1080p/index.m3u8"));
+  assert.ok(videos720.some((v) => v.url === "https://cdn.example/frieren/28/720p/index.m3u8"));
+  assert.ok(videos720.some((v) => v.url === "https://cdn.example/frieren/28/480p/index.m3u8"));
+
+  // 2. Auto (highest first) puts 1080p first
+  prefStore["anymex_ms_anime_preferred_quality"] = "auto";
+  const videosAuto = await ext.getVideoList(detail.chapters[0].url);
+  assert.ok(videosAuto[0].quality.includes("1080p"), `Expected 1080p first, got ${videosAuto[0].quality}`);
+
+  // 3. Zero-config mode (no custom resolver) falls back to direct HTTPS providers sorted 1080p -> 480p
+  prefStore["anymex_ms_anime_subsplease_resolver_url"] = "";
+  const videosFallback = await ext.getVideoList(detail.chapters[0].url);
+  assert.strictEqual(videosFallback.length, 2);
+  assert.ok(videosFallback.every((v) => v.url.startsWith("https://")));
+  assert.strictEqual(videosFallback[0].url, "https://www.animegg.org/play/2801/1080.mp4");
+  assert.strictEqual(videosFallback[1].url, "https://www.animegg.org/play/2801/480.mp4");
+  console.log("PASS: SubsPlease (HTTPS) + multi-quality HLS expansion & preferred quality sorting");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
@@ -779,6 +909,7 @@ async function testAnimePaheSource() {
   await testAnivexaNestedProvidersAndReanimeFallback();
   await testFlixImageSegmentUnwrap();
   await testAnimePaheSource();
+  await testSubsPleaseAndHttpsQualityPipeline();
   await testMangaBundleAndCustomJsonSource();
   await testMangaDotSource();
   await testNovelBundleAndFilterOverride();

@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 2,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.4.4",
+  "version": "0.4.5",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "novel/src/en/multisource_novel.js",
@@ -115,6 +115,166 @@ function resolveUrl(baseUrl, href) {
   const cleanBase = (baseUrl || "").replace(/\/+$/, "");
   const cleanHref = href.startsWith("/") ? href : `/${href}`;
   return `${cleanBase}${cleanHref}`;
+}
+
+/**
+ * Strictly enforces HTTPS-only video URLs and rejects all P2P, magnet,
+ * BitTorrent (.torrent), IRC/XDCC, or insecure non-HTTPS stream links.
+ */
+function isHttpsStreamUrl(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  if (!/^https:\/\//i.test(u)) return false;
+  if (/^(magnet|torrent|irc|xdcc|udp|ws|wss):/i.test(u)) return false;
+  if (/\.torrent(?:[?#].*)?$/i.test(u)) return false;
+  return true;
+}
+
+/**
+ * Extracts a normalized vertical resolution (e.g. 2160, 1080, 720, 480, 360)
+ * from a quality label, URL, or HLS attribute string.
+ */
+function extractResolution(text) {
+  const s = String(text || "");
+  const resAttr = s.match(/RESOLUTION=\d+x(\d{3,4})/i);
+  if (resAttr) return parseInt(resAttr[1], 10);
+  const pMatch = s.match(/(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240)p?(?:[^0-9]|$)/i);
+  if (pMatch) return parseInt(pMatch[1], 10);
+  if (/\b4k\b/i.test(s)) return 2160;
+  return 0;
+}
+
+/**
+ * Parses an HLS master playlist (#EXT-X-STREAM-INF) into discrete HTTPS
+ * quality variants (1080p, 720p, 480p, 360p, etc.), mirroring SubsPlease's
+ * explicit per-resolution source selection without P2P or magnets.
+ */
+function parseHlsMasterVariants(m3u8Text, masterUrl) {
+  const text = String(m3u8Text || "");
+  if (!text.includes("#EXT-X-STREAM-INF")) return [];
+
+  const lines = text.split(/\r?\n/);
+  const variants = [];
+  let pendingInfo = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("#EXT-X-STREAM-INF:")) {
+      pendingInfo = line;
+      continue;
+    }
+    if (line.startsWith("#")) continue;
+    if (pendingInfo) {
+      let resolved = "";
+      if (/^https?:\/\//i.test(line)) {
+        resolved = line;
+      } else if (line.startsWith("//")) {
+        resolved = `https:${line}`;
+      } else if (line.startsWith("/")) {
+        const originMatch = String(masterUrl || "").match(/^(https:\/\/[^/]+)/i);
+        resolved = originMatch ? `${originMatch[1]}${line}` : resolveUrl(masterUrl, line);
+      } else {
+        const baseDir = String(masterUrl || "").replace(/[?#].*$/, "").replace(/\/[^/]*$/, "");
+        resolved = `${baseDir}/${line}`;
+      }
+
+      if (isHttpsStreamUrl(resolved)) {
+        const res = extractResolution(pendingInfo) || extractResolution(resolved);
+        const bwMatch = pendingInfo.match(/BANDWIDTH=(\d+)/i);
+        const bandwidth = bwMatch ? parseInt(bwMatch[1], 10) : 0;
+        let inferredRes = res;
+        if (!inferredRes && bandwidth > 0) {
+          if (bandwidth >= 3500000) inferredRes = 1080;
+          else if (bandwidth >= 1500000) inferredRes = 720;
+          else if (bandwidth >= 700000) inferredRes = 480;
+          else inferredRes = 360;
+        }
+        variants.push({
+          url: resolved,
+          resolution: inferredRes,
+          bandwidth,
+        });
+      }
+      pendingInfo = null;
+    }
+  }
+
+  return variants.sort((a, b) => b.resolution - a.resolution || b.bandwidth - a.bandwidth);
+}
+
+/**
+ * Normalizes any anime source's video list into HTTPS-only, SubsPlease-style
+ * discrete quality entries (1080p, 720p, 480p, 360p) sorted by user preference.
+ */
+async function normalizeAndSortHttpsVideos(ctx, videos, preferredQuality) {
+  if (!Array.isArray(videos) || videos.length === 0) return [];
+
+  const httpsOnly = videos.filter((v) => v && isHttpsStreamUrl(v.url));
+  const expanded = [];
+  const seenUrls = new Set();
+
+  for (const v of httpsOnly) {
+    const baseQuality = String(v.quality || "HTTPS").trim();
+    const isHls = /\.m3u8(?:[?#]|$)/i.test(v.url);
+    let variantsAdded = 0;
+
+    if (isHls && ctx && ctx.client && typeof ctx.client.get === "function") {
+      try {
+        const res = await ctx.client.get(v.url, v.headers || {});
+        const body = res && typeof res.body === "string" ? res.body : "";
+        const variants = parseHlsMasterVariants(body, v.url);
+        for (const variant of variants) {
+          if (seenUrls.has(variant.url)) continue;
+          seenUrls.add(variant.url);
+          const resTag = variant.resolution ? `${variant.resolution}p` : "HLS";
+          const hasResTag = new RegExp(`\\b${variant.resolution}p\\b`, "i").test(baseQuality);
+          const cleanBase = baseQuality.replace(/\s*-\s*Auto(?:\s*\(HLS\))?/i, "").trim();
+          const qualityLabel = hasResTag ? cleanBase : `${cleanBase} - ${resTag}`;
+          expanded.push({
+            ...v,
+            url: variant.url,
+            originalUrl: variant.url,
+            quality: qualityLabel,
+            _res: variant.resolution,
+            _isAuto: false,
+          });
+          variantsAdded++;
+        }
+      } catch (_err) {
+        // Master playlist fetch failed or not reachable; fall back to keeping the master URL directly.
+      }
+    }
+
+    if (!seenUrls.has(v.url)) {
+      seenUrls.add(v.url);
+      const res = extractResolution(baseQuality) || extractResolution(v.url);
+      const isAuto = variantsAdded > 0 && !res;
+      expanded.push({
+        ...v,
+        originalUrl: v.originalUrl || v.url,
+        quality: isAuto ? `${baseQuality} - Auto (HLS)` : baseQuality,
+        _res: res,
+        _isAuto: isAuto,
+      });
+    }
+  }
+
+  const prefNum = parseInt(String(preferredQuality || ""), 10) || 0;
+  expanded.sort((a, b) => {
+    if (prefNum > 0) {
+      const aExact = a._res === prefNum ? 1 : 0;
+      const bExact = b._res === prefNum ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+
+      const aDist = a._res > 0 ? Math.abs(a._res - prefNum) : 99999;
+      const bDist = b._res > 0 ? Math.abs(b._res - prefNum) : 99999;
+      if (aDist !== bDist) return aDist - bDist;
+    }
+    if (a._isAuto !== b._isAuto) return a._isAuto ? 1 : -1;
+    return (b._res || 0) - (a._res || 0);
+  });
+
+  return expanded.map(({ _res, _isAuto, ...clean }) => clean);
 }
 
 /**
@@ -563,7 +723,10 @@ class MultiSourceProvider extends MProvider {
   async getVideoList(encodedUrl) {
     const { src, url } = this._resolveRoute(encodedUrl);
     if (!src.getVideoList) return [];
-    return src.getVideoList(this.createContext(), url);
+    const ctx = this.createContext();
+    const videos = await src.getVideoList(ctx, url);
+    const preferredQuality = this.safePrefGet(`${this.prefPrefix}_preferred_quality`, "auto");
+    return normalizeAndSortHttpsVideos(ctx, videos, preferredQuality);
   }
 
   async getHtmlContent(name, encodedUrl) {
@@ -603,7 +766,7 @@ class MultiSourceProvider extends MProvider {
       .filter((s) => s.enabledByDefault !== false)
       .map((s) => s.id);
 
-    return [
+    const basePrefs = [
       {
         key: `${this.prefPrefix}_enabled_sources_v4`,
         multiSelectListPreference: {
@@ -632,18 +795,36 @@ class MultiSourceProvider extends MProvider {
           value: false,
         },
       },
-      {
-        key: `${this.prefPrefix}_custom_sources`,
-        editTextPreference: {
-          title: "Custom Sources (JSON)",
-          summary: "Optional JSON array of declarative CSS-selector source configs",
-          value: "",
-          dialogTitle: "Custom Sources JSON",
-          dialogMessage:
-            'Paste a JSON array of source objects with id, name, baseUrl, popularUrl, searchUrl, listSelectors, detailSelectors.',
-          text: "",
+    ];
+
+    if (this.mediaKind === "anime") {
+      basePrefs.push({
+        key: `${this.prefPrefix}_preferred_quality`,
+        listPreference: {
+          title: "Preferred Video Quality (HTTPS)",
+          summary: "SubsPlease-style quality priority for HTTPS streams (1080p, 720p, 480p, 360p)",
+          valueIndex: 0,
+          entries: ["Auto (Highest First)", "1080p", "720p", "480p", "360p"],
+          entryValues: ["auto", "1080", "720", "480", "360"],
         },
+      });
+    }
+
+    basePrefs.push({
+      key: `${this.prefPrefix}_custom_sources`,
+      editTextPreference: {
+        title: "Custom Sources (JSON)",
+        summary: "Optional JSON array of declarative CSS-selector source configs",
+        value: "",
+        dialogTitle: "Custom Sources JSON",
+        dialogMessage:
+          'Paste a JSON array of source objects with id, name, baseUrl, popularUrl, searchUrl, listSelectors, detailSelectors.',
+        text: "",
       },
+    });
+
+    return [
+      ...basePrefs,
       ...all.flatMap((s) => (Array.isArray(s.extraPreferences) ? s.extraPreferences : [])),
     ];
   }

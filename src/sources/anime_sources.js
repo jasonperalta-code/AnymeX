@@ -1630,4 +1630,255 @@ const ANIME_SOURCES = [
       return videos;
     },
   },
+  {
+    id: "subsplease",
+    name: "SubsPlease (HTTPS)",
+    baseUrl: "https://subsplease.org",
+    lang: "en",
+    enabledByDefault: false,
+    extraPreferences: [
+      {
+        key: "anymex_ms_anime_subsplease_resolver_url",
+        editTextPreference: {
+          title: "SubsPlease HTTPS Resolver URL (Optional)",
+          summary:
+            "Optional HTTPS-only bridge URL (e.g. Debrid/HTTP proxy) that resolves SubsPlease 1080p/720p/480p releases to direct HTTPS video URLs. Leave blank to auto-resolve via built-in HTTPS sources.",
+          value: "",
+          dialogTitle: "SubsPlease HTTPS Resolver URL",
+          dialogMessage:
+            "Optional https:// endpoint accepting ?show=&episode=&res=&hash= and returning JSON { url } or { streams: [{ url, quality }] }. Leave blank for zero-config HTTPS playback.",
+          text: "",
+        },
+      },
+    ],
+    _headers() {
+      return {
+        Referer: "https://subsplease.org/",
+        Accept: "application/json, text/html;q=0.9,*/*;q=0.8",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      };
+    },
+    _parseShowMap(rawBody) {
+      const data = JSON.parse(rawBody || "{}");
+      if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+      const seen = new Set();
+      const list = [];
+      for (const entry of Object.values(data)) {
+        if (!entry || !entry.show || !entry.page) continue;
+        const slug = String(entry.page).trim();
+        if (!slug || seen.has(slug)) continue;
+        seen.add(slug);
+        const img = entry.image_url
+          ? /^https?:\/\//i.test(entry.image_url)
+            ? entry.image_url
+            : `${this.baseUrl}${entry.image_url.startsWith("/") ? "" : "/"}${entry.image_url}`
+          : "";
+        list.push({
+          name: String(entry.show).trim(),
+          imageUrl: img,
+          link: `${this.baseUrl}/shows/${slug}/`,
+        });
+      }
+      return list;
+    },
+    async getPopular(ctx, page) {
+      if (page > 1) return { list: [], hasNextPage: false };
+      const res = await ctx.client.get(
+        `${this.baseUrl}/api/?f=latest&tz=UTC`,
+        this._headers()
+      );
+      const list = this._parseShowMap(res.body);
+      return { list, hasNextPage: false };
+    },
+    async getLatestUpdates(ctx, page) {
+      return this.getPopular(ctx, page);
+    },
+    async search(ctx, query, page) {
+      if (page > 1) return { list: [], hasNextPage: false };
+      const q = String(query || "").trim();
+      if (!q) return this.getPopular(ctx, page);
+      const res = await ctx.client.get(
+        `${this.baseUrl}/api/?f=search&tz=UTC&s=${encodeURIComponent(q)}`,
+        this._headers()
+      );
+      const list = this._parseShowMap(res.body);
+      return { list, hasNextPage: false };
+    },
+    async getDetail(ctx, url) {
+      const cleanUrl = String(url || "").split("#")[0].split("?")[0];
+      const res = await ctx.client.get(cleanUrl, this._headers());
+      const html = String(res.body || "");
+
+      const titleMatch = html.match(/<h1[^>]*class=["'][^"']*entry-title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i);
+      const name = titleMatch ? stripHtmlTags(titleMatch[1]) : "";
+
+      const imgMatch = html.match(/<img[^>]*class=["'][^"']*img-responsive[^"']*["'][^>]*src=["']([^"']+)["']/i);
+      const imageUrl = imgMatch
+        ? /^https?:\/\//i.test(imgMatch[1])
+          ? imgMatch[1]
+          : `${this.baseUrl}${imgMatch[1].startsWith("/") ? "" : "/"}${imgMatch[1]}`
+        : "";
+
+      const synMatch = html.match(/<div[^>]*class=["'][^"']*series-syn[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+      const description = synMatch ? stripHtmlTags(synMatch[1]) : "";
+
+      const sidMatch = html.match(/id=["']show-release-table["'][^>]*\bsid=["'](\d+)["']/i)
+        || html.match(/\bsid=["'](\d+)["']/i);
+      const sid = sidMatch ? sidMatch[1] : "";
+
+      const chapters = [];
+      if (sid) {
+        const apiRes = await ctx.client.get(
+          `${this.baseUrl}/api/?f=show&tz=UTC&sid=${encodeURIComponent(sid)}`,
+          this._headers()
+        );
+        const data = JSON.parse(apiRes.body || "{}");
+        const epMap = data && data.episode && typeof data.episode === "object" ? data.episode : {};
+        for (const epObj of Object.values(epMap)) {
+          if (!epObj || !epObj.episode) continue;
+          const epNum = String(epObj.episode).trim();
+          const showTitle = String(epObj.show || name || "").trim();
+          const resList = Array.isArray(epObj.downloads)
+            ? epObj.downloads
+                .map((d) => String(d && d.res ? d.res : "").trim())
+                .filter(Boolean)
+                .sort((a, b) => (parseInt(b, 10) || 0) - (parseInt(a, 10) || 0))
+            : [];
+          const resSummary = resList.length > 0 ? resList.map((r) => `${r}p`).join(" / ") : "HTTPS";
+          chapters.push({
+            name: `Episode ${epNum}`,
+            url: `${cleanUrl}?sid=${encodeURIComponent(sid)}&ep=${encodeURIComponent(epNum)}&show=${encodeURIComponent(showTitle)}`,
+            dateUpload: epObj.release_date ? `${Date.parse(epObj.release_date) || ""}` : "",
+            scanlator: `SubsPlease (${resSummary})`,
+          });
+        }
+      }
+
+      return {
+        name,
+        imageUrl,
+        description,
+        chapters,
+        _diag: chapters.length === 0 ? `No SubsPlease episodes found (sid=${sid || "missing"})` : "",
+      };
+    },
+    _extractBtih(magnet) {
+      const m = String(magnet || "").match(/xt=urn:btih:([A-Za-z0-9]+)/i);
+      return m ? m[1] : "";
+    },
+    async getVideoList(ctx, url) {
+      const queryPart = String(url || "").split("?")[1] || "";
+      const params = {};
+      for (const pair of queryPart.split("&")) {
+        const idx = pair.indexOf("=");
+        if (idx === -1) continue;
+        params[decodeURIComponent(pair.slice(0, idx))] = decodeURIComponent(pair.slice(idx + 1));
+      }
+
+      const sid = params.sid || "";
+      const epNum = String(params.ep || "").trim();
+      const showName = String(params.show || "").trim();
+      const videos = [];
+
+      // Fetch SubsPlease release metadata for per-quality tiers (1080p, 720p, 480p)
+      let qualities = [];
+      if (sid) {
+        try {
+          const apiRes = await ctx.client.get(
+            `${this.baseUrl}/api/?f=show&tz=UTC&sid=${encodeURIComponent(sid)}`,
+            this._headers()
+          );
+          const data = JSON.parse(apiRes.body || "{}");
+          const epMap = data && data.episode && typeof data.episode === "object" ? data.episode : {};
+          const matchEp = Object.values(epMap).find(
+            (e) => e && String(e.episode).trim().replace(/^0+/, "") === epNum.replace(/^0+/, "")
+          );
+          if (matchEp && Array.isArray(matchEp.downloads)) {
+            qualities = matchEp.downloads
+              .filter((d) => d && d.res)
+              .map((d) => ({
+                res: String(d.res).trim(),
+                hash: this._extractBtih(d.magnet),
+              }))
+              .sort((a, b) => (parseInt(b.res, 10) || 0) - (parseInt(a.res, 10) || 0));
+          }
+        } catch (_err) {
+          // Continue to HTTPS fallback
+        }
+      }
+
+      // 1. Optional HTTPS-only resolver bridge (strictly https://, never P2P or magnet)
+      const resolverBase = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_subsplease_resolver_url", "") : ""
+      )
+        .toString()
+        .trim()
+        .replace(/\/+$/, "");
+
+      if (resolverBase && /^https:\/\//i.test(resolverBase)) {
+        const tiers = qualities.length > 0 ? qualities : [{ res: "1080", hash: "" }, { res: "720", hash: "" }, { res: "480", hash: "" }];
+        for (const tier of tiers) {
+          try {
+            const reqUrl = `${resolverBase}/resolve?show=${encodeURIComponent(showName)}&episode=${encodeURIComponent(epNum)}&res=${encodeURIComponent(tier.res)}&hash=${encodeURIComponent(tier.hash)}`;
+            const res = await ctx.client.get(reqUrl, { Accept: "application/json" });
+            if (res && typeof res.statusCode === "number" && res.statusCode >= 400) continue;
+            const payload = JSON.parse(res.body || "{}");
+            const streamList = Array.isArray(payload.streams)
+              ? payload.streams
+              : payload.url
+              ? [payload]
+              : [];
+            for (const s of streamList) {
+              if (!s || !/^https:\/\//i.test(String(s.url || ""))) continue;
+              videos.push({
+                url: s.url,
+                originalUrl: s.originalUrl || s.url,
+                quality: s.quality || `SubsPlease (HTTPS) - ${tier.res}p`,
+                headers: s.headers || {},
+                subtitles: Array.isArray(s.subtitles) ? s.subtitles : [],
+              });
+            }
+          } catch (_err) {
+            // Try next tier
+          }
+        }
+        if (videos.length > 0) return videos;
+      }
+
+      // 2. Zero-config HTTPS-only resolution via built-in direct HTTPS providers (no P2P/magnet)
+      const targetEpNum = parseFloat(epNum);
+      if (showName && !Number.isNaN(targetEpNum)) {
+        const httpsProviderIds = ["animegg", "animeheaven"];
+        for (const pid of httpsProviderIds) {
+          const provider = ANIME_SOURCES.find((s) => s.id === pid);
+          if (!provider || !provider.search || !provider.getDetail || !provider.getVideoList) continue;
+          try {
+            const searchRes = await provider.search(ctx, showName, 1);
+            const firstMatch = searchRes && Array.isArray(searchRes.list) ? searchRes.list[0] : null;
+            if (!firstMatch || !firstMatch.link) continue;
+            const detail = await provider.getDetail(ctx, firstMatch.link);
+            const chapters = detail && Array.isArray(detail.chapters) ? detail.chapters : [];
+            const epChapter = chapters.find((ch) => {
+              const m = String(ch.name || "").match(/(?:episode|ep\.?)\s*(\d+(?:\.\d+)?)/i);
+              return m && parseFloat(m[1]) === targetEpNum;
+            });
+            if (!epChapter || !epChapter.url) continue;
+            const providerVideos = await provider.getVideoList(ctx, epChapter.url);
+            for (const v of providerVideos || []) {
+              if (!v || !/^https:\/\//i.test(String(v.url || ""))) continue;
+              videos.push({
+                ...v,
+                quality: `SubsPlease HTTPS (${provider.name}) · ${v.quality || "Auto"}`,
+              });
+            }
+          } catch (_err) {
+            // Try next direct HTTPS provider
+          }
+        }
+      }
+
+      return videos;
+    },
+  },
 ];
