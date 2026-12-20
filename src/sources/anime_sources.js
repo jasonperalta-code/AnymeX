@@ -167,6 +167,91 @@ async function fetchAndDecryptFlixManifest(manifestUrl, playlistKey, client) {
   return decryptFlixManifest(body, playlistKey);
 }
 
+async function extractAnivexaVideos(data, requestUrl, client, qualityPrefix) {
+  if (!data || typeof data !== "object") return [];
+  const topSubtitles = Array.isArray(data.subtitles || data.tracks)
+    ? (data.subtitles || data.tracks)
+        .filter((sub) => sub && (sub.url || sub.file))
+        .map((sub) => ({
+          file: resolveManifestUrl(sub.url || sub.file, requestUrl),
+          label: sub.language || sub.label || sub.lang || "Subtitle",
+        }))
+    : [];
+
+  const rawSources = Array.isArray(data.sources)
+    ? data.sources
+    : Array.isArray(data.streams)
+    ? data.streams
+    : data.stream && data.stream.url
+    ? [data.stream]
+    : data.stream_url
+    ? [{ url: data.stream_url, server: data.server, audio: data.audio, playlist_key: data.playlist_key || data.key }]
+    : data.url
+    ? [data]
+    : [];
+
+  const videos = [];
+  for (const src of rawSources) {
+    if (!src || !src.url) continue;
+    const absUrl = resolveManifestUrl(src.url, requestUrl);
+    const subtitles = Array.isArray(src.subtitles || src.tracks)
+      ? (src.subtitles || src.tracks)
+          .filter((sub) => sub && (sub.url || sub.file))
+          .map((sub) => ({
+            file: resolveManifestUrl(sub.url || sub.file, requestUrl),
+            label: sub.language || sub.label || sub.lang || "Subtitle",
+          }))
+      : topSubtitles;
+    const pKey =
+      src.playlistKey ||
+      src.playlist_key ||
+      src.key ||
+      data.playlistKey ||
+      data.playlist_key ||
+      data.key;
+    let resolvedUrls = [absUrl];
+    if (pKey) {
+      try {
+        const m3u8Text = await fetchAndDecryptFlixManifest(absUrl, pKey, client);
+        const isMaster = /#EXT-X-STREAM-INF/i.test(m3u8Text);
+        const manifestUrls = isMaster ? getManifestUrls(m3u8Text, absUrl) : [];
+        if (manifestUrls.length > 0) {
+          resolvedUrls = manifestUrls;
+        }
+      } catch (decryptErr) {
+        console.log(`[Anivexa] Manifest decrypt failed: ${decryptErr}`);
+      }
+    }
+    const baseHeaders = src.headers || data.headers || null;
+    const serverLabel = src.quality || src.label || src.server || src.name || "Auto";
+    const audioTag = src.audio ? ` (${String(src.audio).toUpperCase()})` : "";
+    const quality = qualityPrefix
+      ? `${qualityPrefix}${serverLabel}${audioTag}`
+      : `${serverLabel}${audioTag}`;
+
+    for (const streamUrl of resolvedUrls) {
+      const isFlix = /flixcloud\.cc/i.test(streamUrl) || !!pKey;
+      const headers =
+        baseHeaders && Object.keys(baseHeaders).length > 0
+          ? baseHeaders
+          : isFlix
+          ? {
+              Referer: "https://flixcloud.cc/",
+              Origin: "https://flixcloud.cc",
+            }
+          : {};
+      videos.push({
+        url: streamUrl,
+        originalUrl: absUrl,
+        quality,
+        headers,
+        subtitles,
+      });
+    }
+  }
+  return videos;
+}
+
 const ANIME_SOURCES = [
   {
     id: "reanime",
@@ -335,9 +420,16 @@ const ANIME_SOURCES = [
     },
 
     async getVideoList(ctx, url) {
-      const res = await ctx.client.get(url, this._headers());
-      const data = JSON.parse(res.body);
-      const servers = Array.isArray(data.servers) ? data.servers : [];
+      let servers = [];
+      try {
+        const res = await ctx.client.get(url, this._headers());
+        if (!res.statusCode || res.statusCode < 400) {
+          const data = JSON.parse(res.body);
+          servers = Array.isArray(data.servers) ? data.servers : [];
+        }
+      } catch (err) {
+        console.log(`[Re:ANIME] /api/flix lookup failed: ${err}`);
+      }
 
       const resolverBase = (
         ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_reanime_api_url", "") : ""
@@ -346,7 +438,51 @@ const ANIME_SOURCES = [
         .trim()
         .replace(/\/+$/, "");
 
-      if (resolverBase) {
+      const anivexaBase = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_anivexa_api_url", "") : ""
+      )
+        .toString()
+        .trim()
+        .replace(/\/+$/, "");
+
+      const flixMatch = String(url || "").match(/\/api\/flix\/(\d+)\/(\d+)/);
+      const anilistId = flixMatch ? flixMatch[1] : "";
+      const epNum = flixMatch ? flixMatch[2] : "";
+
+      const tryAnivexaWatch = async (baseUrl) => {
+        if (!baseUrl || !anilistId || !epNum) return [];
+        const audioSet = new Set();
+        for (const s of servers) {
+          const t = String((s && s.dataType) || "").toLowerCase();
+          if (t.includes("dub")) audioSet.add("dub");
+          else if (t) audioSet.add("sub");
+        }
+        if (audioSet.size === 0) {
+          audioSet.add("sub");
+          audioSet.add("dub");
+        }
+        const collected = [];
+        for (const audio of audioSet) {
+          const watchUrl = `${baseUrl}/watch/reanime/${anilistId}/${audio}/reanime-${epNum}`;
+          try {
+            const wRes = await ctx.client.get(watchUrl, {
+              Accept: "application/json",
+            });
+            if (wRes && typeof wRes.statusCode === "number" && wRes.statusCode >= 400) {
+              continue;
+            }
+            const wData = JSON.parse(wRes.body);
+            const vids = await extractAnivexaVideos(wData, watchUrl, ctx.client);
+            collected.push(...vids);
+          } catch (err) {
+            console.log(`[Re:ANIME] Anivexa watch failed (${audio}): ${err}`);
+          }
+        }
+        return collected;
+      };
+
+      // 1. If a dedicated ReAnime.to-API resolver is configured, try /stream/from-link first
+      if (resolverBase && servers.length > 0) {
         const videos = [];
         for (const s of servers) {
           if (!s || !s.dataLink) continue;
@@ -359,6 +495,9 @@ const ANIME_SOURCES = [
             const streamRes = await ctx.client.get(resolveUrl, {
               Accept: "application/json",
             });
+            if (streamRes && typeof streamRes.statusCode === "number" && streamRes.statusCode >= 400) {
+              throw new Error(`HTTP ${streamRes.statusCode}`);
+            }
             const streamData = JSON.parse(streamRes.body);
             if (streamData && streamData.url) {
               const subtitles = Array.isArray(streamData.subtitles)
@@ -413,6 +552,16 @@ const ANIME_SOURCES = [
           }
         }
         if (videos.length > 0) return videos;
+      }
+
+      // 2. Fallback to Anivexa API (/watch/reanime/:id/:audio/reanime-:ep) using either Anivexa URL or resolverBase
+      const anivexaCandidates = [anivexaBase, resolverBase].filter(Boolean);
+      const triedBases = new Set();
+      for (const base of anivexaCandidates) {
+        if (triedBases.has(base)) continue;
+        triedBases.add(base);
+        const vids = await tryAnivexaWatch(base);
+        if (vids.length > 0) return vids;
       }
 
       return servers
@@ -535,15 +684,25 @@ const ANIME_SOURCES = [
       const data = JSON.parse(res.body);
 
       const chapters = [];
-      const pushEp = (ep, providerHint) => {
+      let detectedTitle = data.title || "";
+      const pushEp = (ep, providerHint, audioHint) => {
         if (!ep) return;
-        const watchPath = ep.watchUrl || ep.url || ep.path || "";
+        let watchPath = ep.watchUrl || ep.url || ep.path || "";
+        if (!watchPath && typeof ep.id === "string" && ep.id.trim()) {
+          const rawId = ep.id.trim();
+          if (/^\/?watch\//i.test(rawId) || /^https?:\/\//i.test(rawId)) {
+            watchPath = rawId;
+          } else if (providerHint) {
+            const epAudio = ep.audio || audioHint || "sub";
+            watchPath = `/watch/${providerHint}/${anilistId}/${epAudio}/${rawId}`;
+          }
+        }
         if (!watchPath) return;
         const fullUrl = watchPath.startsWith("http")
           ? watchPath
           : `${apiBase}${watchPath.startsWith("/") ? "" : "/"}${watchPath}`;
         const epNum = ep.number ?? ep.episode ?? ep.ep ?? "";
-        const audio = ep.audio || ep.dataType || "";
+        const audio = ep.audio || ep.dataType || audioHint || "";
         const prov = ep.provider || providerHint || "";
         const labelParts = [
           epNum ? `Episode ${epNum}` : ep.title || "Episode",
@@ -562,14 +721,31 @@ const ANIME_SOURCES = [
         for (const ep of data.data) pushEp(ep);
       } else if (data && typeof data === "object") {
         for (const [key, val] of Object.entries(data)) {
+          if (key === "mappings" || key === "page" || key === "type" || key.startsWith("_")) {
+            continue;
+          }
           if (Array.isArray(val)) {
             for (const ep of val) pushEp(ep, key);
+          } else if (val && typeof val === "object" && !val.error) {
+            if (!detectedTitle && val.meta && val.meta.title) {
+              detectedTitle = val.meta.title;
+            }
+            const provEps = val.episodes;
+            if (Array.isArray(provEps)) {
+              for (const ep of provEps) pushEp(ep, key);
+            } else if (provEps && typeof provEps === "object") {
+              for (const [audioKey, list] of Object.entries(provEps)) {
+                if (Array.isArray(list)) {
+                  for (const ep of list) pushEp(ep, key, audioKey);
+                }
+              }
+            }
           }
         }
       }
 
       return {
-        name: data.title || `AniList #${anilistId}`,
+        name: detectedTitle || `AniList #${anilistId}`,
         imageUrl: data.coverImage || data.image || "",
         description: data.description || "",
         chapters,
@@ -577,72 +753,11 @@ const ANIME_SOURCES = [
     },
     async getVideoList(ctx, url) {
       const res = await ctx.client.get(url, { Accept: "application/json" });
-      const data = JSON.parse(res.body);
-      const topSubtitles = Array.isArray(data.subtitles || data.tracks)
-        ? (data.subtitles || data.tracks)
-            .filter((sub) => sub && (sub.url || sub.file))
-            .map((sub) => ({
-              file: sub.url || sub.file,
-              label: sub.language || sub.label || "Subtitle",
-            }))
-        : [];
-
-      const rawSources = Array.isArray(data.sources)
-        ? data.sources
-        : Array.isArray(data.streams)
-        ? data.streams
-        : data.stream && data.stream.url
-        ? [data.stream]
-        : data.url
-        ? [data]
-        : [];
-
-      const videos = [];
-      for (const src of rawSources) {
-        if (!src || !src.url) continue;
-        const headers = src.headers || data.headers || {};
-        const subtitles = Array.isArray(src.subtitles || src.tracks)
-          ? (src.subtitles || src.tracks)
-              .filter((sub) => sub && (sub.url || sub.file))
-              .map((sub) => ({
-                file: sub.url || sub.file,
-                label: sub.language || sub.label || "Subtitle",
-              }))
-          : topSubtitles;
-        const pKey =
-          src.playlistKey ||
-          src.playlist_key ||
-          src.key ||
-          data.playlistKey ||
-          data.playlist_key;
-        let resolvedUrls = [src.url];
-        if (pKey) {
-          try {
-            const m3u8Text = await fetchAndDecryptFlixManifest(
-              src.url,
-              pKey,
-              ctx.client
-            );
-            const isMaster = /#EXT-X-STREAM-INF/i.test(m3u8Text);
-            const manifestUrls = isMaster ? getManifestUrls(m3u8Text, src.url) : [];
-            if (manifestUrls.length > 0) {
-              resolvedUrls = manifestUrls;
-            }
-          } catch (decryptErr) {
-            console.log(`[Anivexa] Manifest decrypt failed: ${decryptErr}`);
-          }
-        }
-        for (const streamUrl of resolvedUrls) {
-          videos.push({
-            url: streamUrl,
-            originalUrl: src.url,
-            quality: src.quality || src.label || src.server || src.name || "Auto",
-            headers,
-            subtitles,
-          });
-        }
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        return [];
       }
-      return videos;
+      const data = JSON.parse(res.body);
+      return extractAnivexaVideos(data, url, ctx.client);
     },
   },
   createDeclarativeAdapter({

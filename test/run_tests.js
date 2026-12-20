@@ -461,11 +461,118 @@ async function testAnivexaApiSource() {
   console.log("PASS: Anivexa API source (/episodes + /watch)");
 }
 
+async function testAnivexaNestedProvidersAndReanimeFallback() {
+  const anivexaBase = "https://anivexa-real.test";
+  const manifestUrl = "https://fetch1.flixcloud.cc/_v7/nested1/master.m3u8?token=tok";
+  const rawKey = Buffer.from("nested-key-123", "utf8");
+  const playlistKey = rawKey.toString("base64");
+  const plainM3u8 = [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080",
+    "1080p/index.m3u8",
+  ].join("\n");
+  const plainBytes = Buffer.from(plainM3u8, "utf8");
+  const encBytes = Buffer.alloc(plainBytes.length);
+  for (let i = 0; i < plainBytes.length; i++) {
+    encBytes[i] = plainBytes[i] ^ rawKey[i % rawKey.length];
+  }
+
+  const mocks = {
+    [`${anivexaBase}/episodes/reanime/21`]: JSON.stringify({
+      page: 1,
+      type: "filtered",
+      mappings: { anilist_id: 21 },
+      reanime: {
+        meta: { title: "One Piece", malId: 21, animeId: "one-piece" },
+        episodes: {
+          sub: [
+            {
+              id: "watch/reanime/21/sub/reanime-1",
+              number: 1,
+              title: "I'm Luffy!",
+              audio: "sub",
+            },
+          ],
+          dub: [],
+        },
+      },
+    }),
+    [`${anivexaBase}/watch/reanime/21/sub/reanime-1`]: JSON.stringify({
+      anime: "One Piece",
+      ep: 1,
+      audio: "sub",
+      server: "HD-2",
+      stream_url: manifestUrl,
+      streams: [
+        {
+          server: "HD-2",
+          audio: "sub",
+          url: manifestUrl,
+          playlist_key: playlistKey,
+          subtitles: [{ url: "https://fetch1.flixcloud.cc/subs/en.vtt", language: "English" }],
+        },
+      ],
+    }),
+    [manifestUrl]: encBytes.toString("base64"),
+    "https://reanime.cz/api/flix/21/1?mal=21": JSON.stringify({
+      success: true,
+      servers: [
+        { serverName: "HD-2", dataLink: "https://flixcloud.cc/e/xyz", dataType: "sub" },
+      ],
+    }),
+  };
+
+  // 1. Anivexa source parses nested provider.episodes.{sub,dub} + ep.id and decrypts FlixCloud relative manifest
+  const { ext: anivexaExt } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_enabled_sources: ["anivexa"],
+      anymex_ms_anime_anivexa_api_url: anivexaBase,
+      anymex_ms_anime_anivexa_providers: "reanime",
+    }
+  );
+  const detail = await anivexaExt.getDetail("src::anivexa::https://anilist.co/anime/21");
+  assert.strictEqual(detail.name, "One Piece");
+  assert.strictEqual(detail.chapters.length, 1);
+  assert.strictEqual(
+    detail.chapters[0].url,
+    `src::anivexa::${anivexaBase}/watch/reanime/21/sub/reanime-1`
+  );
+  const videos = await anivexaExt.getVideoList(detail.chapters[0].url);
+  assert.strictEqual(videos.length, 1);
+  assert.strictEqual(
+    videos[0].url,
+    "https://fetch1.flixcloud.cc/_v7/nested1/1080p/index.m3u8"
+  );
+  assert.strictEqual(videos[0].headers.Referer, "https://flixcloud.cc/");
+
+  // 2. Re:ANIME source configured with Anivexa URL falls back from 404 /stream/from-link to /watch/reanime/...
+  const { ext: reanimeExt } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_reanime_api_url: anivexaBase,
+    }
+  );
+  const reanimeVideos = await reanimeExt.getVideoList(
+    "src::reanime::https://reanime.cz/api/flix/21/1?mal=21"
+  );
+  assert.strictEqual(reanimeVideos.length, 1);
+  assert.strictEqual(
+    reanimeVideos[0].url,
+    "https://fetch1.flixcloud.cc/_v7/nested1/1080p/index.m3u8"
+  );
+  assert.strictEqual(reanimeVideos[0].headers.Referer, "https://flixcloud.cc/");
+  console.log("PASS: Anivexa nested providers + Re:ANIME /watch fallback");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
   await testFlixCloudEncryptedManifest();
   await testAnivexaApiSource();
+  await testAnivexaNestedProvidersAndReanimeFallback();
   await testMangaBundleAndCustomJsonSource();
   await testNovelBundleAndFilterOverride();
   console.log("\nAll multi-source Mangayomi JS tests passed!");
