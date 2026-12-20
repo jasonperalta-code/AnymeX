@@ -329,7 +329,7 @@ class MultiSourceProvider extends MProvider {
       return match ? [match] : all;
     }
 
-    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources`, null);
+    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v2`, null);
     if (Array.isArray(enabledIds) && enabledIds.length > 0) {
       const filtered = all.filter((s) => enabledIds.includes(s.id));
       if (filtered.length > 0) return filtered;
@@ -558,7 +558,7 @@ class MultiSourceProvider extends MProvider {
 
     return [
       {
-        key: `${this.prefPrefix}_enabled_sources`,
+        key: `${this.prefPrefix}_enabled_sources_v2`,
         multiSelectListPreference: {
           title: "Enabled Sources",
           summary: "Choose which sources this extension scrapes",

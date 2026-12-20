@@ -1197,7 +1197,7 @@ const ANIME_SOURCES = [
       const res = await ctx.client.post(
         "https://graphql.anilist.co",
         { "Content-Type": "application/json", Accept: "application/json" },
-        JSON.stringify({ query: gql, variables })
+        { query: gql, variables }
       );
       const data = JSON.parse(res.body);
       const pageData = (data.data && data.data.Page) || {};

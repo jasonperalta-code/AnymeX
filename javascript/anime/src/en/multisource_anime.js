@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.4",
+  "version": "0.3.5",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -347,7 +347,7 @@ class MultiSourceProvider extends MProvider {
       return match ? [match] : all;
     }
 
-    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources`, null);
+    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v2`, null);
     if (Array.isArray(enabledIds) && enabledIds.length > 0) {
       const filtered = all.filter((s) => enabledIds.includes(s.id));
       if (filtered.length > 0) return filtered;
@@ -576,7 +576,7 @@ class MultiSourceProvider extends MProvider {
 
     return [
       {
-        key: `${this.prefPrefix}_enabled_sources`,
+        key: `${this.prefPrefix}_enabled_sources_v2`,
         multiSelectListPreference: {
           title: "Enabled Sources",
           summary: "Choose which sources this extension scrapes",
@@ -1819,7 +1819,7 @@ const ANIME_SOURCES = [
       const res = await ctx.client.post(
         "https://graphql.anilist.co",
         { "Content-Type": "application/json", Accept: "application/json" },
-        JSON.stringify({ query: gql, variables })
+        { query: gql, variables }
       );
       const data = JSON.parse(res.body);
       const pageData = (data.data && data.data.Page) || {};
