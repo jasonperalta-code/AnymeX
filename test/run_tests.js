@@ -143,7 +143,7 @@ function loadExtensionBundle(relPath, mockResponses, initialPrefs) {
   );
   extRef = sandbox.__ext;
 
-  return { ext: sandbox.__ext, meta: sandbox.__sources[0], prefStore };
+  return { ext: sandbox.__ext, meta: sandbox.__sources[0], prefStore, sandbox };
 }
 
 async function testAnimeBundle() {
@@ -567,12 +567,56 @@ async function testAnivexaNestedProvidersAndReanimeFallback() {
   console.log("PASS: Anivexa nested providers + Re:ANIME /watch fallback");
 }
 
+async function testFlixImageSegmentUnwrap() {
+  const { sandbox } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    {},
+    {}
+  );
+  const { unwrapFlixImageSegment, flixImageSegmentXorKey } = sandbox.__flixCloudHelpers;
+
+  const tsPayload = Uint8Array.from([0x47, 0x40, 0x00, 0x10, 0xaa, 0xbb, 0xcc, 0xdd]);
+  const xoredPayload = Uint8Array.from(
+    tsPayload.map((b, i) => b ^ flixImageSegmentXorKey[i % flixImageSegmentXorKey.length])
+  );
+
+  // 1. WebP header + XORed TS payload
+  const webpHeader = Uint8Array.from([
+    0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+  ]);
+  const webpWrapped = Buffer.concat([Buffer.from(webpHeader), Buffer.from(xoredPayload)]);
+  const webpRes = unwrapFlixImageSegment(webpWrapped);
+  assert.strictEqual(webpRes.unwrapped, true);
+  assert.deepStrictEqual(Array.from(webpRes.body), Array.from(tsPayload));
+
+  // 2. PNG header + XORed TS payload
+  const pngHeader = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const pngWrapped = Buffer.concat([Buffer.from(pngHeader), Buffer.from(xoredPayload)]);
+  const pngRes = unwrapFlixImageSegment(pngWrapped);
+  assert.strictEqual(pngRes.unwrapped, true);
+  assert.deepStrictEqual(Array.from(pngRes.body), Array.from(tsPayload));
+
+  // 3. PNG header + plain (non-XORed) TS payload starting with 0x47
+  const pngPlainWrapped = Buffer.concat([Buffer.from(pngHeader), Buffer.from(tsPayload)]);
+  const pngPlainRes = unwrapFlixImageSegment(pngPlainWrapped);
+  assert.strictEqual(pngPlainRes.unwrapped, true);
+  assert.deepStrictEqual(Array.from(pngPlainRes.body), Array.from(tsPayload));
+
+  // 4. Plain TS segment (no image header)
+  const plainRes = unwrapFlixImageSegment(tsPayload);
+  assert.strictEqual(plainRes.unwrapped, false);
+  assert.deepStrictEqual(Array.from(plainRes.body), Array.from(tsPayload));
+
+  console.log("PASS: FlixCloud image-wrapped segment unwrapping");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
   await testFlixCloudEncryptedManifest();
   await testAnivexaApiSource();
   await testAnivexaNestedProvidersAndReanimeFallback();
+  await testFlixImageSegmentUnwrap();
   await testMangaBundleAndCustomJsonSource();
   await testNovelBundleAndFilterOverride();
   console.log("\nAll multi-source Mangayomi JS tests passed!");

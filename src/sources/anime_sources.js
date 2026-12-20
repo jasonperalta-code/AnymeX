@@ -167,6 +167,89 @@ async function fetchAndDecryptFlixManifest(manifestUrl, playlistKey, client) {
   return decryptFlixManifest(body, playlistKey);
 }
 
+const flixImageSegmentXorKey = Uint8Array.from([
+  157, 42, 241, 71, 179, 142, 92, 112,
+  166, 25, 228, 59, 216, 98, 15, 197,
+]);
+
+function toByteArray(bodyBuffer) {
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(bodyBuffer)) {
+    return bodyBuffer;
+  }
+  if (bodyBuffer instanceof Uint8Array) {
+    return bodyBuffer;
+  }
+  if (bodyBuffer instanceof ArrayBuffer) {
+    return new Uint8Array(bodyBuffer);
+  }
+  if (ArrayBuffer.isView(bodyBuffer)) {
+    return new Uint8Array(bodyBuffer.buffer, bodyBuffer.byteOffset, bodyBuffer.byteLength);
+  }
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bodyBuffer);
+  }
+  return new Uint8Array(bodyBuffer || []);
+}
+
+function unwrapFlixImageSegment(bodyBuffer) {
+  const body = toByteArray(bodyBuffer);
+  let offset = 0;
+  let needsXor = false;
+
+  const isWebp =
+    body.length > 12 &&
+    body[0] === 0x52 &&
+    body[1] === 0x49 &&
+    body[2] === 0x46 &&
+    body[3] === 0x46 &&
+    body[8] === 0x57 &&
+    body[9] === 0x45 &&
+    body[10] === 0x42 &&
+    body[11] === 0x50;
+
+  const isPng =
+    body.length > 8 &&
+    body[0] === 0x89 &&
+    body[1] === 0x50 &&
+    body[2] === 0x4e &&
+    body[3] === 0x47 &&
+    body[4] === 0x0d &&
+    body[5] === 0x0a &&
+    body[6] === 0x1a &&
+    body[7] === 0x0a;
+
+  if (isWebp) {
+    offset = 12;
+    needsXor = body[offset] !== 0x47;
+  } else if (isPng) {
+    offset = 8;
+    needsXor = body[offset] !== 0x47;
+  }
+
+  if (!offset) return { body, unwrapped: false };
+
+  const slice = body.subarray(offset);
+  const out =
+    typeof Buffer !== "undefined" ? Buffer.from(slice) : new Uint8Array(slice);
+  if (needsXor) {
+    for (let i = 0; i < out.length; i++) {
+      out[i] ^= flixImageSegmentXorKey[i % flixImageSegmentXorKey.length];
+    }
+  }
+
+  return { body: out, unwrapped: true };
+}
+
+if (typeof globalThis !== "undefined") {
+  globalThis.__flixCloudHelpers = {
+    decryptFlixManifest,
+    getManifestUrls,
+    fetchAndDecryptFlixManifest,
+    flixImageSegmentXorKey,
+    unwrapFlixImageSegment,
+  };
+}
+
 async function extractAnivexaVideos(data, requestUrl, client, qualityPrefix) {
   if (!data || typeof data !== "object") return [];
   const topSubtitles = Array.isArray(data.subtitles || data.tracks)
