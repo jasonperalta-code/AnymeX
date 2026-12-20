@@ -335,13 +335,419 @@ async function extractAnivexaVideos(data, requestUrl, client, qualityPrefix) {
   return videos;
 }
 
+const DIRECT_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+function stripHtmlTags(html) {
+  return String(html || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getHtmlAttr(tag, name) {
+  const m = String(tag || "").match(
+    new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i")
+  );
+  return m ? stripHtmlTags(m[1] !== undefined ? m[1] : m[2] || "") : "";
+}
+
 const ANIME_SOURCES = [
+  {
+    id: "animeheaven",
+    name: "AnimeHeaven",
+    baseUrl: "https://animeheaven.me",
+    lang: "en",
+    enabledByDefault: true,
+    _headers(referer) {
+      return {
+        "User-Agent": DIRECT_UA,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Referer: referer || `${this.baseUrl}/`,
+      };
+    },
+    _parseList(html) {
+      const list = [];
+      const seen = new Set();
+      const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const href = getHtmlAttr(m[1], "href");
+        const idMatch = href.match(/anime\.php\?([a-zA-Z0-9_-]+)/i);
+        if (!idMatch) continue;
+        const id = idMatch[1];
+        if (seen.has(id)) continue;
+        const inner = m[2];
+        const fastMatch = inner.match(
+          /<([a-z][a-z0-9]*)\b[^>]*class=["'][^"']*\bfastname\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>/i
+        );
+        const imgTag = (inner.match(/<img\b[^>]*>/i) || [""])[0];
+        const rawTitle =
+          (fastMatch ? stripHtmlTags(fastMatch[2]) : "") ||
+          getHtmlAttr(imgTag, "alt") ||
+          stripHtmlTags(inner);
+        const title = rawTitle.replace(/\s+Banner$/i, "").trim();
+        if (!title || title.length < 2) continue;
+        const imgSrc = getHtmlAttr(imgTag, "src");
+        const imageUrl = imgSrc
+          ? imgSrc.startsWith("http")
+            ? imgSrc
+            : `${this.baseUrl}/${imgSrc.replace(/^\/+/, "")}`
+          : "";
+        seen.add(id);
+        list.push({
+          name: title,
+          link: `${this.baseUrl}/anime.php?${id}`,
+          imageUrl,
+        });
+      }
+      return { list, hasNextPage: false };
+    },
+    async getPopular(ctx) {
+      const res = await ctx.client.get(`${this.baseUrl}/popular.php`, this._headers());
+      return this._parseList(res.body);
+    },
+    async getLatestUpdates(ctx) {
+      const res = await ctx.client.get(`${this.baseUrl}/new.php`, this._headers());
+      return this._parseList(res.body);
+    },
+    async search(ctx, query) {
+      const res = await ctx.client.get(
+        `${this.baseUrl}/search.php?s=${encodeURIComponent(query)}`,
+        this._headers()
+      );
+      return this._parseList(res.body);
+    },
+    async getDetail(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      const html = res.body || "";
+      const idMatch = String(url).match(/anime\.php\?([a-zA-Z0-9_-]+)/i);
+      const animeId = idMatch ? idMatch[1] : "";
+
+      const titleMatch =
+        html.match(/<div\b[^>]*class=["'][^"']*\binfotitle\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
+        html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const name = titleMatch
+        ? stripHtmlTags(titleMatch[1]).replace(/\s*[-|]\s*AnimeHeaven.*$/i, "").trim()
+        : `AnimeHeaven #${animeId}`;
+
+      const descMatch = html.match(
+        /<div\b[^>]*class=["'][^"']*\binfodes\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+      );
+      const description = descMatch ? stripHtmlTags(descMatch[1]) : "";
+
+      const posterMatch = html.match(
+        /<img\b[^>]*class=["'][^"']*\bposterimg\b[^"']*["'][^>]*>/i
+      );
+      const posterSrc = posterMatch ? getHtmlAttr(posterMatch[0], "src") : "";
+      const imageUrl = posterSrc
+        ? posterSrc.startsWith("http")
+          ? posterSrc
+          : `${this.baseUrl}/${posterSrc.replace(/^\/+/, "")}`
+        : "";
+
+      const episodes = [];
+      const seenKeys = new Set();
+      const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const attrsStr = [
+          getHtmlAttr(m[1], "onmouseover"),
+          getHtmlAttr(m[1], "onclick"),
+          getHtmlAttr(m[1], "href"),
+        ].join(" ");
+        const inner = m[2];
+        const text = stripHtmlTags(inner);
+        if (!/(?:gate[ha]\s*\(|gate\.php|episode)/i.test(`${attrsStr} ${text}`)) continue;
+
+        const keyMatch =
+          attrsStr.match(/gate[ha]\s*\(\s*["']([^"']+)["']/i) ||
+          attrsStr.match(/gate[ha]\s*\(\s*([^,)\s]+)/i) ||
+          getHtmlAttr(m[1], "href").match(/[?&](?:key|id)=([^&#]+)/i);
+        const key = keyMatch ? keyMatch[1].trim() : "";
+        if (!key || seenKeys.has(key)) continue;
+
+        const w2 = inner.match(
+          /<[^>]*class=["'][^"']*\bwatch2\b[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i
+        );
+        const rawNum =
+          (w2 ? stripHtmlTags(w2[1]) : "") ||
+          (text.match(/episode\s*([0-9]+(?:\.[0-9]+)?)/i) || [])[1] ||
+          (text.match(/^([0-9]+(?:\.[0-9]+)?)$/) || [])[1] ||
+          "";
+        if (!rawNum) continue;
+        const num = Number(rawNum.replace(/^0+(\d)/, "$1"));
+        if (!Number.isFinite(num)) continue;
+
+        seenKeys.add(key);
+        episodes.push({
+          num,
+          name: `Episode ${num}`,
+          url: `${this.baseUrl}/gate.php?key=${encodeURIComponent(key)}&anime=${encodeURIComponent(
+            animeId
+          )}`,
+          scanlator: "AnimeHeaven (SUB)",
+        });
+      }
+
+      episodes.sort((a, b) => a.num - b.num);
+      return {
+        name,
+        imageUrl,
+        description,
+        chapters: episodes.map(({ name: chName, url: chUrl, scanlator }) => ({
+          name: chName,
+          url: chUrl,
+          scanlator,
+        })),
+      };
+    },
+    async getVideoList(ctx, url) {
+      const keyMatch = String(url).match(/[?&]key=([^&#]+)/i);
+      const animeMatch = String(url).match(/[?&]anime=([^&#]+)/i);
+      const key = keyMatch ? decodeURIComponent(keyMatch[1]) : "";
+      const animeId = animeMatch ? decodeURIComponent(animeMatch[1]) : "";
+      if (!key) return [];
+
+      const referer = animeId ? `${this.baseUrl}/anime.php?${animeId}` : `${this.baseUrl}/`;
+      const res = await ctx.client.get(`${this.baseUrl}/gate.php`, {
+        ...this._headers(referer),
+        Origin: this.baseUrl,
+        Cookie: `key=${key}`,
+      });
+      const html = res.body || "";
+
+      // Prefer sources inside <video id="vid"> (skips decoy <video> elements)
+      const vidMatch = html.match(/<video\b[^>]*\bid=["']vid["'][^>]*>[\s\S]*?<\/video>/i);
+      const scanHtml = vidMatch ? vidMatch[0] : html;
+
+      const rawUrls = [];
+      const seen = new Set();
+      const srcRe = /<source\b([^>]*)>/gi;
+      let m;
+      while ((m = srcRe.exec(scanHtml)) !== null) {
+        let src = getHtmlAttr(m[1], "src").trim();
+        if (src.startsWith("//")) src = `https:${src}`;
+        if (!/^https?:\/\//i.test(src)) continue;
+        if (/[?&](?:bot|error\d*)(?:$|&)/i.test(src)) continue;
+        if (seen.has(src)) continue;
+        seen.add(src);
+        rawUrls.push(src);
+      }
+
+      return rawUrls.map((streamUrl, i) => ({
+        url: streamUrl,
+        originalUrl: streamUrl,
+        quality: rawUrls.length === 1 ? "AnimeHeaven (1080p MP4)" : `AnimeHeaven Server ${i + 1} (MP4)`,
+        headers: {
+          Referer: `${this.baseUrl}/`,
+          Origin: this.baseUrl,
+          "User-Agent": DIRECT_UA,
+        },
+      }));
+    },
+  },
+  {
+    id: "animegg",
+    name: "AnimeGG",
+    baseUrl: "https://www.animegg.org",
+    lang: "en",
+    enabledByDefault: true,
+    _headers(referer) {
+      return {
+        "User-Agent": DIRECT_UA,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Referer: referer || `${this.baseUrl}/`,
+      };
+    },
+    _parseSeriesList(html) {
+      const list = [];
+      const seen = new Set();
+
+      // Search results (<a class="mse" href="/series/...">)
+      const mseRe = /<a\b[^>]*class=["'][^"']*\bmse\b[^"']*["'][^>]*>[\s\S]*?<\/a>/gi;
+      let m;
+      while ((m = mseRe.exec(html)) !== null) {
+        const tag = (m[0].match(/<a\b[^>]*>/i) || [""])[0];
+        const href = getHtmlAttr(tag, "href");
+        const slugMatch = href.match(/^\/series\/([^/?#]+)/);
+        if (!slugMatch || seen.has(slugMatch[1])) continue;
+        const strong = m[0].match(/<strong[^>]*>([\s\S]*?)<\/strong>/i);
+        const title = strong ? stripHtmlTags(strong[1]) : slugMatch[1].replace(/-/g, " ");
+        const imgTag = (m[0].match(/<img\b[^>]*>/i) || [""])[0];
+        const imgSrc = getHtmlAttr(imgTag, "src");
+        const imageUrl = imgSrc
+          ? imgSrc.startsWith("http")
+            ? imgSrc
+            : `${this.baseUrl}${imgSrc.startsWith("/") ? "" : "/"}${imgSrc}`
+          : "";
+        seen.add(slugMatch[1]);
+        list.push({
+          name: title,
+          link: `${this.baseUrl}/series/${slugMatch[1]}`,
+          imageUrl,
+        });
+      }
+      if (list.length > 0) return { list, hasNextPage: false };
+
+      // Popular / releases cards
+      const aRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+      while ((m = aRe.exec(html)) !== null) {
+        const href = getHtmlAttr(m[1], "href");
+        const slugMatch = href.match(/^\/series\/([^/?#]+)/);
+        if (!slugMatch || seen.has(slugMatch[1])) continue;
+        const text = stripHtmlTags(m[2]);
+        if (!text || /^(?:watch anime|\d+\s+episodes?|ongoing|completed)$/i.test(text)) continue;
+        seen.add(slugMatch[1]);
+        list.push({
+          name: text,
+          link: `${this.baseUrl}/series/${slugMatch[1]}`,
+          imageUrl: "",
+        });
+      }
+      return { list, hasNextPage: false };
+    },
+    async getPopular(ctx, page) {
+      const p = page > 1 ? `?page=${page}` : "";
+      const res = await ctx.client.get(`${this.baseUrl}/popular-series${p}`, this._headers());
+      return this._parseSeriesList(res.body);
+    },
+    async getLatestUpdates(ctx) {
+      const res = await ctx.client.get(`${this.baseUrl}/releases`, this._headers());
+      return this._parseSeriesList(res.body);
+    },
+    async search(ctx, query) {
+      const res = await ctx.client.get(
+        `${this.baseUrl}/search/?q=${encodeURIComponent(query)}`,
+        this._headers()
+      );
+      return this._parseSeriesList(res.body);
+    },
+    async getDetail(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      const html = res.body || "";
+
+      const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const rawTitle =
+        (h1Match ? stripHtmlTags(h1Match[1]) : "") ||
+        (titleMatch ? stripHtmlTags(titleMatch[1]) : "");
+      const name = rawTitle.replace(/\s*[-|]\s*AnimeGG.*$/i, "").trim() || "AnimeGG";
+
+      const descMatch = html.match(
+        /<p\b[^>]*class=["'][^"']*\bptext\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i
+      );
+      const description = descMatch ? stripHtmlTags(descMatch[1]) : "";
+
+      const episodes = [];
+      const seenNums = new Set();
+      const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+      let m;
+      while ((m = liRe.exec(html)) !== null) {
+        const block = m[1];
+        if (!/\banm_det_pop\b/.test(block)) continue;
+        const linkTag =
+          (block.match(/<a\b[^>]*class=["'][^"']*anm_det_pop[^"']*["'][^>]*>/i) || [""])[0];
+        const href = getHtmlAttr(linkTag, "href").replace(/#.*$/, "").replace(/^\//, "");
+        const strongMatch = block.match(/<strong[^>]*>([\s\S]*?)<\/strong>/i);
+        const strong = strongMatch ? stripHtmlTags(strongMatch[1]) : "";
+        const numMatch = strong.match(/(\d+)-(\d+)\s*$/) || strong.match(/(\d+)\s*$/);
+        if (!numMatch || !href) continue;
+        const num = parseInt(numMatch[1], 10);
+        if (seenNums.has(num)) continue;
+        seenNums.add(num);
+
+        const subTitleMatch = block.match(
+          /<i\b[^>]*class=["'][^"']*\banititle\b[^"']*["'][^>]*>([\s\S]*?)<\/i>/i
+        );
+        const epTitle = (subTitleMatch ? stripHtmlTags(subTitleMatch[1]) : "") || strong;
+        const tags = [];
+        if (/\bbtn-subbed\b/.test(block)) tags.push("SUB");
+        if (/\bbtn-dubbed\b/.test(block)) tags.push("DUB");
+
+        episodes.push({
+          num,
+          name: `Ep. ${num}: ${epTitle}`,
+          url: `${this.baseUrl}/${href}`,
+          scanlator: tags.length ? `AnimeGG (${tags.join("/")})` : "AnimeGG",
+        });
+      }
+
+      episodes.sort((a, b) => a.num - b.num);
+      return {
+        name,
+        imageUrl: "",
+        description,
+        chapters: episodes.map(({ name: chName, url: chUrl, scanlator }) => ({
+          name: chName,
+          url: chUrl,
+          scanlator,
+        })),
+      };
+    },
+    async getVideoList(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      const html = res.body || "";
+
+      const tabs = [];
+      const tabRe = /<a\b[^>]*data-toggle=["']tab["'][^>]*>/gi;
+      let m;
+      while ((m = tabRe.exec(html)) !== null) {
+        const tag = m[0];
+        const embedId = getHtmlAttr(tag, "data-id");
+        if (!embedId) continue;
+        const server = getHtmlAttr(tag, "data-mirror") || "AnimeGG";
+        const version = getHtmlAttr(tag, "data-version") || "subbed";
+        const audio = version.toLowerCase().startsWith("dub") ? "DUB" : "SUB";
+        tabs.push({ embedId, server, audio });
+      }
+
+      const videos = [];
+      for (const tab of tabs) {
+        try {
+          const embedUrl = `${this.baseUrl}/embed/${tab.embedId}`;
+          const embedRes = await ctx.client.get(embedUrl, this._headers(url));
+          const vm = (embedRes.body || "").match(/var\s+videoSources\s*=\s*(\[[\s\S]*?\]);/);
+          if (!vm) continue;
+          const asJson = vm[1]
+            .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, '$1"$2":')
+            .replace(/:\s*'([^']*)'/g, ': "$1"');
+          const parsed = JSON.parse(asJson);
+          // Highest quality first
+          parsed.sort((a, b) => parseInt(b.label || "0", 10) - parseInt(a.label || "0", 10));
+          for (const s of parsed) {
+            if (!s || !s.file) continue;
+            const fileUrl = s.file.startsWith("http")
+              ? s.file
+              : `${this.baseUrl}${s.file.startsWith("/") ? "" : "/"}${s.file}`;
+            videos.push({
+              url: fileUrl,
+              originalUrl: fileUrl,
+              quality: `${tab.server} ${s.label || "Auto"} (${tab.audio})`,
+              headers: {
+                Referer: `${this.baseUrl}/`,
+                "User-Agent": DIRECT_UA,
+              },
+            });
+          }
+        } catch (err) {
+          console.log(`[AnimeGG] Embed ${tab.embedId} failed: ${err}`);
+        }
+      }
+      return videos;
+    },
+  },
   {
     id: "reanime",
     name: "Re:ANIME",
     baseUrl: "https://reanime.cz",
     lang: "en",
-    enabledByDefault: true,
+    enabledByDefault: false,
     extraPreferences: [
       {
         key: "anymex_ms_anime_reanime_api_url",
