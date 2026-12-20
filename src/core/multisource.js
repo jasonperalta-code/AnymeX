@@ -349,7 +349,7 @@ class MultiSourceProvider extends MProvider {
   }
 
   getTagPrefixEnabled() {
-    const val = this.safePrefGet(`${this.prefPrefix}_tag_source_name`, true);
+    const val = this.safePrefGet(`${this.prefPrefix}_tag_source_name`, false);
     return Boolean(val);
   }
 
@@ -466,6 +466,12 @@ class MultiSourceProvider extends MProvider {
   }
 
   async getDetail(encodedUrl) {
+    const trimmed = String(encodedUrl || "").trim();
+    if (!trimmed || trimmed === "0") {
+      throw new Error(
+        "No matching title found for auto-match — tap 'Wrong Title?' to pick the anime manually."
+      );
+    }
     const { src, url } = this._resolveRoute(encodedUrl);
     const ctx = this.createContext();
     const detail = await src.getDetail(ctx, url);
@@ -563,8 +569,8 @@ class MultiSourceProvider extends MProvider {
         key: `${this.prefPrefix}_tag_source_name`,
         switchPreferenceCompat: {
           title: "Show Source Tag on Titles",
-          summary: "Prefix titles with [Source Name] to distinguish results",
-          value: true,
+          summary: "Prefix titles with [Source Name] (keep off for better AnymeX auto-matching)",
+          value: false,
         },
       },
       {

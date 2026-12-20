@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.2",
+  "version": "0.3.3",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -367,7 +367,7 @@ class MultiSourceProvider extends MProvider {
   }
 
   getTagPrefixEnabled() {
-    const val = this.safePrefGet(`${this.prefPrefix}_tag_source_name`, true);
+    const val = this.safePrefGet(`${this.prefPrefix}_tag_source_name`, false);
     return Boolean(val);
   }
 
@@ -484,6 +484,12 @@ class MultiSourceProvider extends MProvider {
   }
 
   async getDetail(encodedUrl) {
+    const trimmed = String(encodedUrl || "").trim();
+    if (!trimmed || trimmed === "0") {
+      throw new Error(
+        "No matching title found for auto-match — tap 'Wrong Title?' to pick the anime manually."
+      );
+    }
     const { src, url } = this._resolveRoute(encodedUrl);
     const ctx = this.createContext();
     const detail = await src.getDetail(ctx, url);
@@ -581,8 +587,8 @@ class MultiSourceProvider extends MProvider {
         key: `${this.prefPrefix}_tag_source_name`,
         switchPreferenceCompat: {
           title: "Show Source Tag on Titles",
-          summary: "Prefix titles with [Source Name] to distinguish results",
-          value: true,
+          summary: "Prefix titles with [Source Name] (keep off for better AnymeX auto-matching)",
+          value: false,
         },
       },
       {
@@ -1027,14 +1033,25 @@ const ANIME_SOURCES = [
       return this._parseList(res.body || "");
     },
     async search(ctx, query) {
+      const q = String(query || "").trim();
       const res = await ctx.client.get(
-        `${this.baseUrl}/search.php?s=${encodeURIComponent(query || "")}`,
+        `${this.baseUrl}/search.php?s=${encodeURIComponent(q)}`,
         this._headers()
       );
       if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
         throw new Error(`HTTP ${res.statusCode}`);
       }
-      return this._parseList(res.body || "");
+      const parsed = this._parseList(res.body || "");
+      const qCompact = q.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (qCompact && parsed.list.length > 1) {
+        parsed.list.sort((a, b) => {
+          const ac = String(a.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+          const bc = String(b.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+          const score = (s) => (s === qCompact ? 3 : s.startsWith(qCompact) ? 2 : s.includes(qCompact) ? 1 : 0);
+          return score(bc) - score(ac);
+        });
+      }
+      return parsed;
     },
     async getDetail(ctx, url) {
       const res = await ctx.client.get(url, this._headers());
@@ -1108,7 +1125,8 @@ const ANIME_SOURCES = [
         });
       }
 
-      episodes.sort((a, b) => a.num - b.num);
+      // Mangayomi/AnymeX expects newest episode first (AnymeX reverses chapters on display)
+      episodes.sort((a, b) => b.num - a.num);
       if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
         throw new Error(`[animeheaven] HTTP ${res.statusCode} for ${url}`);
       }
@@ -1251,14 +1269,26 @@ const ANIME_SOURCES = [
       return this._parseSeriesList(res.body || "");
     },
     async search(ctx, query) {
+      const q = String(query || "").trim();
       const res = await ctx.client.get(
-        `${this.baseUrl}/search/?q=${encodeURIComponent(query || "")}`,
+        `${this.baseUrl}/search/?q=${encodeURIComponent(q)}`,
         this._headers()
       );
       if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
         throw new Error(`HTTP ${res.statusCode}`);
       }
-      return this._parseSeriesList(res.body || "");
+      const parsed = this._parseSeriesList(res.body || "");
+      if (parsed.list.length === 0 && /\s+/.test(q)) {
+        const compact = q.replace(/\s+/g, "");
+        const retryRes = await ctx.client.get(
+          `${this.baseUrl}/search/?q=${encodeURIComponent(compact)}`,
+          this._headers()
+        );
+        if (!retryRes.statusCode || retryRes.statusCode < 400) {
+          return this._parseSeriesList(retryRes.body || "");
+        }
+      }
+      return parsed;
     },
     async getDetail(ctx, url) {
       const res = await ctx.client.get(url, this._headers());
@@ -1310,7 +1340,8 @@ const ANIME_SOURCES = [
         });
       }
 
-      episodes.sort((a, b) => a.num - b.num);
+      // Mangayomi/AnymeX expects newest episode first (AnymeX reverses chapters on display)
+      episodes.sort((a, b) => b.num - a.num);
       if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
         throw new Error(`[animegg] HTTP ${res.statusCode} for ${url}`);
       }

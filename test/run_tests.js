@@ -185,14 +185,14 @@ async function testAnimeBundle() {
 
   const popBoth = await ext.getPopular(1);
   assert.strictEqual(popBoth.list.length, 2);
-  assert.ok(popBoth.list[0].name.startsWith("[AnimeHeaven]"));
-  assert.ok(popBoth.list[1].name.startsWith("[AnimeGG]"));
+  assert.strictEqual(popBoth.list[0].name, "Sky Odyssey");
+  assert.strictEqual(popBoth.list[1].name, "Star Blade");
 
   // 2. User disables AnimeHeaven via preferences -> only AnimeGG is scraped
   prefStore["anymex_ms_anime_enabled_sources"] = ["animegg"];
   const popOne = await ext.getPopular(1);
   assert.strictEqual(popOne.list.length, 1);
-  assert.strictEqual(popOne.list[0].name, "[AnimeGG] Star Blade");
+  assert.strictEqual(popOne.list[0].name, "Star Blade");
 
   // 3. Detail & VideoList route automatically back to animegg
   const detail = await ext.getDetail(popOne.list[0].link);
@@ -263,7 +263,7 @@ async function testMangaBundleAndCustomJsonSource() {
 
   const pop = await ext.getPopular(1);
   assert.strictEqual(pop.list.length, 1);
-  assert.strictEqual(pop.list[0].name, "[My Custom Manga Site] Blade Runner Manga");
+  assert.strictEqual(pop.list[0].name, "Blade Runner Manga");
 
   const detail = await ext.getDetail(pop.list[0].link);
   assert.strictEqual(detail.name, "Blade Runner Manga");
