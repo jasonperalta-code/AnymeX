@@ -40,6 +40,118 @@ function pickReanimeCover(coverObj) {
   return coverObj.extra_large || coverObj.large || coverObj.medium || "";
 }
 
+function base64ToBytes(b64) {
+  const clean = String(b64 || "").replace(/[^A-Za-z0-9+/=]/g, "");
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(clean, "base64"));
+  }
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const out = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const c1 = chars.indexOf(clean[i]);
+    const c2 = chars.indexOf(clean[i + 1]);
+    const c3 = clean[i + 2] === "=" ? -1 : chars.indexOf(clean[i + 2]);
+    const c4 = clean[i + 3] === "=" ? -1 : chars.indexOf(clean[i + 3]);
+    if (c1 < 0 || c2 < 0) break;
+    out.push((c1 << 2) | (c2 >> 4));
+    if (c3 >= 0) out.push(((c2 & 15) << 4) | (c3 >> 2));
+    if (c4 >= 0) out.push(((c3 & 3) << 6) | c4);
+  }
+  return new Uint8Array(out);
+}
+
+function bytesToUtf8(bytes) {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("utf8");
+  }
+  if (typeof TextDecoder !== "undefined") {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  let str = "";
+  for (let i = 0; i < bytes.length; i++) {
+    const b1 = bytes[i];
+    if (b1 < 0x80) {
+      str += String.fromCharCode(b1);
+    } else if ((b1 & 0xe0) === 0xc0 && i + 1 < bytes.length) {
+      const b2 = bytes[++i];
+      str += String.fromCharCode(((b1 & 0x1f) << 6) | (b2 & 0x3f));
+    } else if ((b1 & 0xf0) === 0xe0 && i + 2 < bytes.length) {
+      const b2 = bytes[++i];
+      const b3 = bytes[++i];
+      str += String.fromCharCode(((b1 & 0x0f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f));
+    } else if ((b1 & 0xf8) === 0xf0 && i + 3 < bytes.length) {
+      const b2 = bytes[++i];
+      const b3 = bytes[++i];
+      const b4 = bytes[++i];
+      const cp =
+        (((b1 & 0x07) << 18) | ((b2 & 0x3f) << 12) | ((b3 & 0x3f) << 6) | (b4 & 0x3f)) -
+        0x10000;
+      str += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    }
+  }
+  return str;
+}
+
+function decryptFlixManifest(bodyBuffer, playlistKey) {
+  let trimmed;
+  if (typeof bodyBuffer === "string") {
+    trimmed = bodyBuffer.trim();
+  } else if (typeof Buffer !== "undefined" && Buffer.isBuffer(bodyBuffer)) {
+    trimmed = bodyBuffer.toString("utf8").trim();
+  } else if (bodyBuffer instanceof ArrayBuffer) {
+    trimmed = bytesToUtf8(new Uint8Array(bodyBuffer)).trim();
+  } else if (ArrayBuffer.isView(bodyBuffer)) {
+    trimmed = bytesToUtf8(
+      new Uint8Array(bodyBuffer.buffer, bodyBuffer.byteOffset, bodyBuffer.byteLength)
+    ).trim();
+  } else {
+    trimmed = String(bodyBuffer || "").trim();
+  }
+
+  if (trimmed.startsWith("#EXTM3U")) return trimmed;
+
+  const key = base64ToBytes(playlistKey);
+  if (!key.length) throw new Error("FlixCloud manifest decrypt failed");
+  const payload = base64ToBytes(trimmed);
+  const out = new Uint8Array(payload.length);
+
+  for (let i = 0; i < payload.length; i++) {
+    out[i] = payload[i] ^ key[i % key.length];
+  }
+
+  const text = bytesToUtf8(out).trim();
+  if (!text.startsWith("#EXTM3U")) throw new Error("FlixCloud manifest decrypt failed");
+  return text;
+}
+
+function getManifestUrls(m3u8Text) {
+  return String(m3u8Text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+}
+
+async function fetchAndDecryptFlixManifest(manifestUrl, playlistKey, client) {
+  const headers = {
+    "User-Agent": "Mozilla/5.0",
+    Referer: "https://flixcloud.cc/",
+    Origin: "https://flixcloud.cc",
+  };
+
+  if (client && typeof client.get === "function") {
+    const res = await client.get(manifestUrl, headers);
+    if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+      throw new Error(`manifest HTTP ${res.statusCode}`);
+    }
+    return decryptFlixManifest(res ? res.body : "", playlistKey);
+  }
+
+  const res = await fetch(manifestUrl, { headers });
+  if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
+  const body = await res.arrayBuffer();
+  return decryptFlixManifest(body, playlistKey);
+}
+
 const ANIME_SOURCES = [
   {
     id: "reanime",
@@ -242,15 +354,35 @@ const ANIME_SOURCES = [
                       label: sub.language || "Subtitle",
                     }))
                 : [];
-              videos.push({
-                url: streamData.url,
-                originalUrl: streamData.url,
-                quality: label,
-                headers: {
-                  Referer: `${this.baseUrl}/`,
-                },
-                subtitles,
-              });
+              let resolvedUrls = [streamData.url];
+              const pKey =
+                streamData.playlistKey || streamData.playlist_key || streamData.key;
+              if (pKey) {
+                try {
+                  const m3u8Text = await fetchAndDecryptFlixManifest(
+                    streamData.url,
+                    pKey,
+                    ctx.client
+                  );
+                  const manifestUrls = getManifestUrls(m3u8Text);
+                  if (manifestUrls.length > 0) {
+                    resolvedUrls = manifestUrls;
+                  }
+                } catch (decryptErr) {
+                  console.log(`[Re:ANIME] Manifest decrypt failed for ${label}: ${decryptErr}`);
+                }
+              }
+              for (const streamUrl of resolvedUrls) {
+                videos.push({
+                  url: streamUrl,
+                  originalUrl: streamData.url,
+                  quality: label,
+                  headers: {
+                    Referer: `${this.baseUrl}/`,
+                  },
+                  subtitles,
+                });
+              }
             }
           } catch (err) {
             console.log(`[Re:ANIME] Resolver failed for ${label}: ${err}`);
@@ -272,6 +404,220 @@ const ANIME_SOURCES = [
             },
           };
         });
+    },
+  },
+  {
+    id: "anivexa",
+    name: "Anivexa API",
+    baseUrl: "https://anivexa.invalid",
+    lang: "en",
+    enabledByDefault: false,
+    extraPreferences: [
+      {
+        key: "anymex_ms_anime_anivexa_api_url",
+        editTextPreference: {
+          title: "Anivexa API Base URL",
+          summary:
+            "Base URL of your Anivexa API worker (e.g. https://anivexa.your-domain.workers.dev)",
+          value: "",
+          dialogTitle: "Anivexa API Base URL",
+          dialogMessage: "Enter your Anivexa API base URL (no trailing slash):",
+          text: "",
+        },
+      },
+      {
+        key: "anymex_ms_anime_anivexa_providers",
+        editTextPreference: {
+          title: "Anivexa Providers (optional)",
+          summary:
+            "Comma-separated provider filter (e.g. anihq,reanime,anikoto,anizone)",
+          value: "",
+          dialogTitle: "Anivexa Providers",
+          dialogMessage:
+            "Leave empty for all providers, or enter comma-separated provider names:",
+          text: "",
+        },
+      },
+    ],
+    _getApiBase(ctx) {
+      return (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_anivexa_api_url", "") : ""
+      )
+        .toString()
+        .trim()
+        .replace(/\/+$/, "");
+    },
+    async _anilistSearch(ctx, sort, searchQuery, page) {
+      const gql = `query ($page: Int, $perPage: Int, $search: String, $sort: [MediaSort]) {
+        Page(page: $page, perPage: $perPage) {
+          pageInfo { hasNextPage }
+          media(type: ANIME, search: $search, sort: $sort, isAdult: false) {
+            id
+            title { english romaji native }
+            coverImage { extraLarge large medium }
+          }
+        }
+      }`;
+      const variables = { page, perPage: 20, sort };
+      if (searchQuery) variables.search = searchQuery;
+      const res = await ctx.client.post(
+        "https://graphql.anilist.co",
+        { "Content-Type": "application/json", Accept: "application/json" },
+        JSON.stringify({ query: gql, variables })
+      );
+      const data = JSON.parse(res.body);
+      const pageData = (data.data && data.data.Page) || {};
+      const list = (pageData.media || []).map((m) => ({
+        name: pickAniTitle(m.title),
+        link: `https://anilist.co/anime/${m.id}`,
+        imageUrl: pickAniCover(m.coverImage),
+      }));
+      return {
+        list,
+        hasNextPage: !!(pageData.pageInfo && pageData.pageInfo.hasNextPage),
+      };
+    },
+    async getPopular(ctx, page) {
+      return this._anilistSearch(ctx, ["POPULARITY_DESC"], null, page);
+    },
+    async getLatestUpdates(ctx, page) {
+      return this._anilistSearch(ctx, ["TRENDING_DESC"], null, page);
+    },
+    async search(ctx, query, page) {
+      return this._anilistSearch(ctx, ["SEARCH_MATCH"], query, page);
+    },
+    async getDetail(ctx, url) {
+      const apiBase = this._getApiBase(ctx);
+      const idMatch = String(url || "").match(/\/(\d+)(?:\/?$|\?)/);
+      const anilistId = idMatch ? idMatch[1] : "";
+      if (!apiBase || !anilistId) {
+        return { name: "Anivexa API", chapters: [] };
+      }
+
+      const rawProviders = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_anivexa_providers", "") : ""
+      )
+        .toString()
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean);
+
+      const epUrl =
+        rawProviders.length > 0
+          ? `${apiBase}/episodes/${rawProviders.join("/")}/${anilistId}`
+          : `${apiBase}/episodes/${anilistId}`;
+
+      const res = await ctx.client.get(epUrl, { Accept: "application/json" });
+      const data = JSON.parse(res.body);
+
+      const chapters = [];
+      const pushEp = (ep, providerHint) => {
+        if (!ep) return;
+        const watchPath = ep.watchUrl || ep.url || ep.path || "";
+        if (!watchPath) return;
+        const fullUrl = watchPath.startsWith("http")
+          ? watchPath
+          : `${apiBase}${watchPath.startsWith("/") ? "" : "/"}${watchPath}`;
+        const epNum = ep.number ?? ep.episode ?? ep.ep ?? "";
+        const audio = ep.audio || ep.dataType || "";
+        const prov = ep.provider || providerHint || "";
+        const labelParts = [
+          epNum ? `Episode ${epNum}` : ep.title || "Episode",
+          prov ? `[${prov}]` : "",
+          audio ? `(${String(audio).toUpperCase()})` : "",
+        ].filter(Boolean);
+        chapters.push({
+          name: labelParts.join(" "),
+          url: fullUrl,
+        });
+      };
+
+      if (Array.isArray(data.episodes)) {
+        for (const ep of data.episodes) pushEp(ep);
+      } else if (Array.isArray(data.data)) {
+        for (const ep of data.data) pushEp(ep);
+      } else if (data && typeof data === "object") {
+        for (const [key, val] of Object.entries(data)) {
+          if (Array.isArray(val)) {
+            for (const ep of val) pushEp(ep, key);
+          }
+        }
+      }
+
+      return {
+        name: data.title || `AniList #${anilistId}`,
+        imageUrl: data.coverImage || data.image || "",
+        description: data.description || "",
+        chapters,
+      };
+    },
+    async getVideoList(ctx, url) {
+      const res = await ctx.client.get(url, { Accept: "application/json" });
+      const data = JSON.parse(res.body);
+      const topSubtitles = Array.isArray(data.subtitles || data.tracks)
+        ? (data.subtitles || data.tracks)
+            .filter((sub) => sub && (sub.url || sub.file))
+            .map((sub) => ({
+              file: sub.url || sub.file,
+              label: sub.language || sub.label || "Subtitle",
+            }))
+        : [];
+
+      const rawSources = Array.isArray(data.sources)
+        ? data.sources
+        : Array.isArray(data.streams)
+        ? data.streams
+        : data.stream && data.stream.url
+        ? [data.stream]
+        : data.url
+        ? [data]
+        : [];
+
+      const videos = [];
+      for (const src of rawSources) {
+        if (!src || !src.url) continue;
+        const headers = src.headers || data.headers || {};
+        const subtitles = Array.isArray(src.subtitles || src.tracks)
+          ? (src.subtitles || src.tracks)
+              .filter((sub) => sub && (sub.url || sub.file))
+              .map((sub) => ({
+                file: sub.url || sub.file,
+                label: sub.language || sub.label || "Subtitle",
+              }))
+          : topSubtitles;
+        const pKey =
+          src.playlistKey ||
+          src.playlist_key ||
+          src.key ||
+          data.playlistKey ||
+          data.playlist_key;
+        let resolvedUrls = [src.url];
+        if (pKey) {
+          try {
+            const m3u8Text = await fetchAndDecryptFlixManifest(
+              src.url,
+              pKey,
+              ctx.client
+            );
+            const manifestUrls = getManifestUrls(m3u8Text);
+            if (manifestUrls.length > 0) {
+              resolvedUrls = manifestUrls;
+            }
+          } catch (decryptErr) {
+            console.log(`[Anivexa] Manifest decrypt failed: ${decryptErr}`);
+          }
+        }
+        for (const streamUrl of resolvedUrls) {
+          videos.push({
+            url: streamUrl,
+            originalUrl: src.url,
+            quality: src.quality || src.label || src.server || src.name || "Auto",
+            headers,
+            subtitles,
+          });
+        }
+      }
+      return videos;
     },
   },
   createDeclarativeAdapter({

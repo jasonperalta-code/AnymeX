@@ -182,9 +182,10 @@ async function testAnimeBundle() {
   assert.strictEqual(meta.itemType, 1);
 
   const prefs = ext.getSourcePreferences();
-  assert.strictEqual(prefs.length, 5);
+  assert.strictEqual(prefs.length, 7);
   assert.ok(prefs[0].multiSelectListPreference);
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_reanime_api_url"));
+  assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_anivexa_api_url"));
 
   const popBoth = await ext.getPopular(1);
   assert.strictEqual(popBoth.list.length, 2);
@@ -350,9 +351,121 @@ async function testReanimeApiResolver() {
   console.log("PASS: Re:ANIME self-hosted ReAnime.to-API resolver");
 }
 
+async function testFlixCloudEncryptedManifest() {
+  const resolverBase = "https://reanime-api.test";
+  const flixLink = "https://flixcloud.cc/e/enc123?v=2";
+  const manifestUrl = "https://fetch1.flixcloud.cc/_v7/enc123/master.m3u8?token=abc";
+  const rawKey = Buffer.from("secret-flix-key", "utf8");
+  const playlistKey = rawKey.toString("base64");
+  const plainM3u8 = [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720",
+    "https://fetch1.flixcloud.cc/_v7/enc123/720p/index.m3u8",
+    "#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1920x1080",
+    "https://fetch1.flixcloud.cc/_v7/enc123/1080p/index.m3u8",
+  ].join("\n");
+
+  const plainBytes = Buffer.from(plainM3u8, "utf8");
+  const encBytes = Buffer.alloc(plainBytes.length);
+  for (let i = 0; i < plainBytes.length; i++) {
+    encBytes[i] = plainBytes[i] ^ rawKey[i % rawKey.length];
+  }
+
+  const mocks = {
+    "https://reanime.cz/api/flix/21/2?mal=21": JSON.stringify({
+      success: true,
+      servers: [{ serverName: "HD-2", dataLink: flixLink, dataType: "sub" }],
+    }),
+    [`${resolverBase}/stream/from-link?link=${encodeURIComponent(flixLink)}`]: JSON.stringify({
+      url: manifestUrl,
+      playlistKey,
+      subtitles: [],
+    }),
+    [manifestUrl]: encBytes.toString("base64"),
+  };
+
+  const { ext } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_reanime_api_url: resolverBase,
+    }
+  );
+
+  const videos = await ext.getVideoList("src::reanime::https://reanime.cz/api/flix/21/2?mal=21");
+  assert.strictEqual(videos.length, 2);
+  assert.strictEqual(
+    videos[0].url,
+    "https://fetch1.flixcloud.cc/_v7/enc123/720p/index.m3u8"
+  );
+  assert.strictEqual(
+    videos[1].url,
+    "https://fetch1.flixcloud.cc/_v7/enc123/1080p/index.m3u8"
+  );
+  assert.strictEqual(videos[0].originalUrl, manifestUrl);
+  console.log("PASS: Re:ANIME FlixCloud encrypted manifest decryption");
+}
+
+async function testAnivexaApiSource() {
+  const anivexaBase = "https://anivexa-api.test";
+  const mocks = {
+    [`${anivexaBase}/episodes/anihq/reanime/21`]: JSON.stringify({
+      title: "One Piece",
+      episodes: [
+        {
+          number: 1,
+          provider: "anihq",
+          audio: "sub",
+          watchUrl: "/watch/anihq/21/sub/anihq-1",
+        },
+        {
+          number: 1,
+          provider: "reanime",
+          audio: "dub",
+          watchUrl: "/watch/reanime/21/dub/reanime-1",
+        },
+      ],
+    }),
+    [`${anivexaBase}/watch/anihq/21/sub/anihq-1`]: JSON.stringify({
+      sources: [
+        {
+          url: "https://cdn.anihq.test/1/master.m3u8",
+          quality: "1080p",
+          headers: { Referer: "https://anihq.test/" },
+        },
+      ],
+      subtitles: [{ url: "https://cdn.anihq.test/1/en.vtt", language: "English" }],
+    }),
+  };
+
+  const { ext } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_enabled_sources: ["anivexa"],
+      anymex_ms_anime_anivexa_api_url: anivexaBase,
+      anymex_ms_anime_anivexa_providers: "anihq, reanime",
+    }
+  );
+
+  const detail = await ext.getDetail("src::anivexa::https://anilist.co/anime/21");
+  assert.strictEqual(detail.name, "One Piece");
+  assert.strictEqual(detail.chapters.length, 2);
+  assert.strictEqual(detail.chapters[0].name, "Episode 1 [anihq] (SUB)");
+
+  const videos = await ext.getVideoList(detail.chapters[0].url);
+  assert.strictEqual(videos.length, 1);
+  assert.strictEqual(videos[0].url, "https://cdn.anihq.test/1/master.m3u8");
+  assert.strictEqual(videos[0].quality, "1080p");
+  assert.strictEqual(videos[0].subtitles[0].file, "https://cdn.anihq.test/1/en.vtt");
+  console.log("PASS: Anivexa API source (/episodes + /watch)");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
+  await testFlixCloudEncryptedManifest();
+  await testAnivexaApiSource();
   await testMangaBundleAndCustomJsonSource();
   await testNovelBundleAndFilterOverride();
   console.log("\nAll multi-source Mangayomi JS tests passed!");
