@@ -292,6 +292,11 @@ class MultiSourceProvider extends MProvider {
 
   getHeaders(url) {
     const u = String(url || "");
+    if (/mangapill\.com|readdetectiveconan\.com/i.test(u)) {
+      return {
+        Referer: "https://mangapill.com/",
+      };
+    }
     if (/baetoon\.com|poke-black-and-white\.net|red-and-blue\.net/i.test(u)) {
       return {
         Referer: "https://baetoon.com/",

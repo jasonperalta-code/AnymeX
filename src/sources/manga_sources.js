@@ -39,6 +39,175 @@ function mapMangaDexStatus(status) {
 
 const MANGA_SOURCES = [
   {
+    id: "mangapill",
+    name: "MangaPill",
+    baseUrl: "https://mangapill.com",
+    lang: "en",
+    enabledByDefault: true,
+
+    _headers(referer) {
+      return {
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Referer: referer || `${this.baseUrl}/`,
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      };
+    },
+
+    _decodeEntities(str) {
+      return String(str || "")
+        .replace(/&#x27;|&#39;|&#039;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+    },
+
+    _parseList(html) {
+      const list = [];
+      const byHref = new Map();
+      const raw = String(html || "");
+
+      // Match all <a href="/manga/..."> blocks; first usually has the image, second has the title div
+      const aRe = /<a\b[^>]*href=["'](\/manga\/[^"'?#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = aRe.exec(raw)) !== null) {
+        const href = m[1];
+        const inner = m[2];
+        let entry = byHref.get(href);
+        if (!entry) {
+          entry = { name: "", link: `${this.baseUrl}${href}`, imageUrl: "" };
+          byHref.set(href, entry);
+          list.push(entry);
+        }
+        if (!entry.imageUrl) {
+          const imgM = inner.match(/<img\b([^>]*)>/i);
+          if (imgM) {
+            const ds = imgM[1].match(/\bdata-src=["']([^"']+)["']/i);
+            const src = imgM[1].match(/\bsrc=["']([^"']+)["']/i);
+            entry.imageUrl = (ds && ds[1]) || (src && src[1]) || "";
+          }
+        }
+        if (!entry.name) {
+          const titleDiv = inner.match(/<div\b[^>]*class=["'][^"']*font-black[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+          const text = titleDiv
+            ? this._decodeEntities(titleDiv[1].replace(/<[^>]+>/g, " "))
+            : this._decodeEntities(inner.replace(/<[^>]+>/g, " "));
+          if (text && text.length >= 2) {
+            entry.name = text;
+          }
+        }
+      }
+
+      const cleaned = list.filter((it) => it.name);
+      const hasNextPage = /href=["'][^"']*[?&]page=\d+["'][^>]*>\s*Next/i.test(raw);
+      return { list: cleaned, hasNextPage };
+    },
+
+    async getPopular(ctx) {
+      const res = await ctx.client.get(`${this.baseUrl}/`, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaPill HTTP ${res.statusCode}`);
+      }
+      return this._parseList(res.body);
+    },
+
+    async getLatestUpdates(ctx) {
+      const res = await ctx.client.get(`${this.baseUrl}/mangas/new`, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaPill HTTP ${res.statusCode}`);
+      }
+      return this._parseList(res.body);
+    },
+
+    async search(ctx, query, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const q = String(query || "").trim();
+      const url = `${this.baseUrl}/search?q=${encodeURIComponent(q)}&page=${p}`;
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaPill HTTP ${res.statusCode}`);
+      }
+      return this._parseList(res.body);
+    },
+
+    async getDetail(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaPill detail HTTP ${res.statusCode}`);
+      }
+      const html = String(res.body || "");
+
+      const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      const name = h1Match
+        ? this._decodeEntities(h1Match[1].replace(/<[^>]+>/g, " "))
+        : "MangaPill";
+
+      const descMatch = html.match(
+        /<p\b[^>]*class=["'][^"']*text-sm\s+text--secondary[^"']*["'][^>]*>([\s\S]*?)<\/p>/i
+      );
+      const description = descMatch
+        ? this._decodeEntities(descMatch[1].replace(/<[^>]+>/g, " "))
+        : "";
+
+      const imgMatch = html.match(/<img\b[^>]*data-src=["'](https?:\/\/[^"']+)["'][^>]*>/i);
+      const imageUrl = imgMatch ? imgMatch[1] : "";
+
+      const chapters = [];
+      const seen = new Set();
+      const chRe = /<a\b[^>]*href=["'](\/chapters\/[^"'?#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = chRe.exec(html)) !== null) {
+        const href = m[1];
+        if (seen.has(href)) continue;
+        seen.add(href);
+        const chName =
+          this._decodeEntities(m[2].replace(/<[^>]+>/g, " ")) ||
+          href.split("/").pop().replace(/-/g, " ");
+        chapters.push({
+          name: chName,
+          url: `${this.baseUrl}${href}`,
+          dateUpload: "",
+          scanlator: "MangaPill",
+        });
+      }
+
+      return {
+        name,
+        imageUrl,
+        description,
+        author: "",
+        artist: "",
+        status: 5,
+        genre: [],
+        chapters,
+      };
+    },
+
+    async getPageList(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaPill chapter HTTP ${res.statusCode}`);
+      }
+      const html = String(res.body || "");
+      const pages = [];
+      const seen = new Set();
+      const headers = { Referer: `${this.baseUrl}/` };
+
+      const imgRe = /<img\b[^>]*data-src=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
+      let m;
+      while ((m = imgRe.exec(html)) !== null) {
+        const imgUrl = m[1];
+        if (seen.has(imgUrl)) continue;
+        seen.add(imgUrl);
+        pages.push({ url: imgUrl, headers });
+      }
+      return pages;
+    },
+  },
+  {
     id: "mangadex",
     name: "MangaDex",
     baseUrl: "https://mangadex.org",
@@ -186,8 +355,8 @@ const MANGA_SOURCES = [
 
         for (const ch of rows) {
           const ca = ch.attributes || {};
-          // Skip external-only chapters with 0 hosted pages
-          if (ca.externalUrl && (!ca.pages || ca.pages === 0)) continue;
+          // Skip external-only chapters (e.g. MangaPlus 1-page redirect stubs)
+          if (ca.externalUrl) continue;
           const vol = ca.volume ? `Vol.${ca.volume} ` : "";
           const chNum = ca.chapter ? `Ch.${ca.chapter}` : "Oneshot";
           const chTitle = ca.title ? ` - ${ca.title}` : "";

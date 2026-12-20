@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 2,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.8",
+  "version": "0.3.9",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "novel/src/en/multisource_novel.js",
@@ -310,6 +310,11 @@ class MultiSourceProvider extends MProvider {
 
   getHeaders(url) {
     const u = String(url || "");
+    if (/mangapill\.com|readdetectiveconan\.com/i.test(u)) {
+      return {
+        Referer: "https://mangapill.com/",
+      };
+    }
     if (/baetoon\.com|poke-black-and-white\.net|red-and-blue\.net/i.test(u)) {
       return {
         Referer: "https://baetoon.com/",
