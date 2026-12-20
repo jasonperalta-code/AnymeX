@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.3.6",
+  "version": "0.3.7",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -310,6 +310,11 @@ class MultiSourceProvider extends MProvider {
 
   getHeaders(url) {
     const u = String(url || "");
+    if (/mangadot\.net/i.test(u)) {
+      return {
+        Referer: "https://mangadot.net/",
+      };
+    }
     if (/mangadex\.(org|network)/i.test(u) || this.mediaKind === "manga") {
       return {
         Referer: "https://mangadex.org/",
@@ -881,6 +886,224 @@ const MANGA_SOURCES = [
         url: `${baseUrl}/${qualityPath}/${hash}/${file}`,
         headers,
       }));
+    },
+  },
+  {
+    id: "mangadot",
+    name: "MangaDot",
+    baseUrl: "https://mangadot.net",
+    lang: "en",
+    enabledByDefault: true,
+    extraPreferences: [
+      {
+        key: "anymex_ms_manga_mangadot_nsfw",
+        switchPreferenceCompat: {
+          title: "MangaDot NSFW (18+) Content",
+          summary: "Include adult (18+) titles in MangaDot browse and search",
+          value: false,
+        },
+      },
+    ],
+
+    _headers() {
+      return {
+        Accept: "application/json, text/plain, */*",
+        Referer: `${this.baseUrl}/`,
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      };
+    },
+
+    _adultParam(ctx) {
+      const enabled = Boolean(
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_manga_mangadot_nsfw", false) : false
+      );
+      return enabled ? "&adult=1" : "";
+    },
+
+    _absUrl(pathOrUrl) {
+      if (!pathOrUrl) return "";
+      if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+      if (pathOrUrl.startsWith("/")) return `${this.baseUrl}${pathOrUrl}`;
+      return "";
+    },
+
+    _decodeRsc(rawBody, routeKey) {
+      const flat = JSON.parse(rawBody);
+      if (!Array.isArray(flat)) {
+        return routeKey && flat && flat[routeKey] ? flat[routeKey] : flat;
+      }
+      const cache = new Array(flat.length);
+      const NIL = {};
+      const resolve = (idx) => {
+        if (typeof idx !== "number" || idx < 0 || idx >= flat.length) return null;
+        if (cache[idx] !== undefined) return cache[idx] === NIL ? null : cache[idx];
+        const el = flat[idx];
+        let out = null;
+        if (el === null || el === undefined) {
+          out = null;
+        } else if (Array.isArray(el)) {
+          out = el.map((childIdx) =>
+            typeof childIdx === "number" ? resolve(childIdx) : childIdx
+          );
+        } else if (typeof el === "object") {
+          out = {};
+          for (const [k, v] of Object.entries(el)) {
+            const keyIdx = k.startsWith("_") ? parseInt(k.slice(1), 10) : NaN;
+            const realKey =
+              !isNaN(keyIdx) && typeof flat[keyIdx] === "string" ? flat[keyIdx] : k;
+            out[realKey] = typeof v === "number" ? resolve(v) : v;
+          }
+        } else {
+          out = el;
+        }
+        cache[idx] = out === null ? NIL : out;
+        return out;
+      };
+      const decoded = resolve(0);
+      if (routeKey && decoded && typeof decoded === "object" && decoded[routeKey]) {
+        return decoded[routeKey];
+      }
+      return decoded;
+    },
+
+    _mapMangaList(listObj) {
+      const items = Array.isArray(listObj && (listObj.results || listObj.manga_list))
+        ? listObj.results || listObj.manga_list
+        : [];
+      const pag = (listObj && listObj.pagination) || {};
+      const current = Number(pag.current_page) || 1;
+      const total = Number(pag.total_pages) || 1;
+      return {
+        list: items
+          .filter((m) => m && m.id !== undefined && m.title)
+          .map((m) => ({
+            name: String(m.title),
+            link: `${this.baseUrl}/manga/${m.id}`,
+            imageUrl: this._absUrl(m.photo),
+          })),
+        hasNextPage: current < total,
+      };
+    },
+
+    async getPopular(ctx, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const url =
+        `${this.baseUrl}/view-all/trending.data?_routes=pages/ViewAllPage` +
+        (p > 1 ? `&page=${p}` : "") +
+        this._adultParam(ctx);
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDot HTTP ${res.statusCode}`);
+      }
+      const routeData = this._decodeRsc(res.body, "pages/ViewAllPage");
+      const listObj = routeData && routeData.data && routeData.data.data;
+      return this._mapMangaList(listObj);
+    },
+
+    async getLatestUpdates(ctx, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const url =
+        `${this.baseUrl}/view-all/latest-updates.data?_routes=pages/ViewAllPage` +
+        (p > 1 ? `&page=${p}` : "") +
+        this._adultParam(ctx);
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDot HTTP ${res.statusCode}`);
+      }
+      const routeData = this._decodeRsc(res.body, "pages/ViewAllPage");
+      const listObj = routeData && routeData.data && routeData.data.data;
+      return this._mapMangaList(listObj);
+    },
+
+    async search(ctx, query, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const q = String(query || "").trim();
+      const url =
+        `${this.baseUrl}/search.data?_routes=pages/SearchPage&page=${p}` +
+        (q ? `&search=${encodeURIComponent(q)}` : "") +
+        this._adultParam(ctx);
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDot HTTP ${res.statusCode}`);
+      }
+      const routeData = this._decodeRsc(res.body, "pages/SearchPage");
+      const listObj = routeData && routeData.data;
+      return this._mapMangaList(listObj);
+    },
+
+    async getDetail(ctx, url) {
+      const idMatch = String(url || "").match(/\/manga\/([^/?#]+)/i);
+      const id = idMatch ? idMatch[1] : String(url || "").split("/").pop().split("?")[0];
+
+      const detailUrl = `${this.baseUrl}/manga/${encodeURIComponent(id)}.data?_routes=pages/MangaDetailPage`;
+      const detailRes = await ctx.client.get(detailUrl, this._headers());
+      if (detailRes && typeof detailRes.statusCode === "number" && detailRes.statusCode >= 400) {
+        throw new Error(`MangaDot detail HTTP ${detailRes.statusCode}`);
+      }
+      const routeData = this._decodeRsc(detailRes.body, "pages/MangaDetailPage");
+      const manga =
+        (routeData && routeData.data && routeData.data.mangaData && routeData.data.mangaData.manga) ||
+        {};
+
+      const genres = Array.isArray(manga.genres) ? manga.genres.map((g) => String(g).trim()).filter(Boolean) : [];
+      let status = 5;
+      if (genres.includes("One Shot")) status = 1;
+      else if (manga.hiatus === "Yes") status = 2;
+      else if (String(manga.status || "").toLowerCase() === "ongoing") status = 0;
+      else if (String(manga.status || "").toLowerCase() === "completed") status = 1;
+
+      const chUrl = `${this.baseUrl}/api/manga/${encodeURIComponent(id)}/chapters/list?lang=en`;
+      const chRes = await ctx.client.get(chUrl, this._headers());
+      if (chRes && typeof chRes.statusCode === "number" && chRes.statusCode >= 400) {
+        throw new Error(`MangaDot chapters HTTP ${chRes.statusCode}`);
+      }
+      const rawChapters = JSON.parse(chRes.body);
+      const chapters = (Array.isArray(rawChapters) ? rawChapters : [])
+        .map((ch) => {
+          const numStr = String(ch.chapter_number ?? "").replace(/\.0$/, "");
+          const rawName = String(ch.chapter_title || "").trim();
+          const name =
+            numStr && !rawName.includes(numStr)
+              ? rawName
+                ? `Chapter ${numStr}: ${rawName}`
+                : `Chapter ${numStr}`
+              : rawName || `Chapter ${numStr}`;
+          const seg = ch.source === "user" ? "uploads" : "chapters";
+          const dateUpload = ch.date_added ? `${Date.parse(`${ch.date_added} UTC`) || ""}` : "";
+          return {
+            name,
+            url: `${this.baseUrl}/api/${seg}/${encodeURIComponent(ch.id)}/images`,
+            dateUpload,
+            scanlator: (ch.group_name || ch.scanlator_name || "MangaDot").trim(),
+          };
+        })
+        .reverse();
+
+      return {
+        name: manga.title || `MangaDot #${id}`,
+        imageUrl: this._absUrl(manga.photo),
+        description: String(manga.description || "").trim(),
+        author: "",
+        artist: "",
+        status,
+        genre: genres,
+        chapters,
+      };
+    },
+
+    async getPageList(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDot pages HTTP ${res.statusCode}`);
+      }
+      const data = JSON.parse(res.body);
+      const images = Array.isArray(data && data.images) ? data.images : [];
+      const headers = { Referer: `${this.baseUrl}/` };
+      return images
+        .map((img) => this._absUrl(img && img.url))
+        .filter(Boolean)
+        .map((imgUrl) => ({ url: imgUrl, headers }));
     },
   },
 ];

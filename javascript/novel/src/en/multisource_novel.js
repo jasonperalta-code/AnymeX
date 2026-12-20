@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 2,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.6",
+  "version": "0.3.7",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "novel/src/en/multisource_novel.js",
@@ -310,6 +310,11 @@ class MultiSourceProvider extends MProvider {
 
   getHeaders(url) {
     const u = String(url || "");
+    if (/mangadot\.net/i.test(u)) {
+      return {
+        Referer: "https://mangadot.net/",
+      };
+    }
     if (/mangadex\.(org|network)/i.test(u) || this.mediaKind === "manga") {
       return {
         Referer: "https://mangadex.org/",

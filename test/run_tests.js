@@ -613,6 +613,106 @@ async function testFlixImageSegmentUnwrap() {
   console.log("PASS: FlixCloud image-wrapped segment unwrapping");
 }
 
+async function testMangaDotSource() {
+  // React Router Turbo Stream flat array for pages/SearchPage
+  const searchRsc = JSON.stringify([
+    { _1: 2 },
+    "pages/SearchPage",
+    { _3: 4 },
+    "data",
+    { _5: 6, _7: 8 },
+    "results",
+    [9],
+    "pagination",
+    { _10: 11, _12: 13 },
+    { _14: 15, _16: 17, _18: 19 },
+    "current_page",
+    1,
+    "total_pages",
+    2,
+    "id",
+    166,
+    "title",
+    "Solo Leveling",
+    "photo",
+    "/covers/166.jpg",
+  ]);
+  const detailRsc = JSON.stringify([
+    { _1: 2 },
+    "pages/MangaDetailPage",
+    { _3: 4 },
+    "data",
+    { _5: 6 },
+    "mangaData",
+    { _7: 8 },
+    "manga",
+    { _9: 10, _11: 12, _13: 14, _15: 16 },
+    "title",
+    "Solo Leveling",
+    "photo",
+    "/covers/166.jpg",
+    "description",
+    "Weakest hunter rises.",
+    "status",
+    "Completed",
+  ]);
+
+  const mocks = {
+    "https://mangadot.net/search.data?_routes=pages/SearchPage&page=1&search=Solo%20Leveling":
+      searchRsc,
+    "https://mangadot.net/manga/166.data?_routes=pages/MangaDetailPage": detailRsc,
+    "https://mangadot.net/api/manga/166/chapters/list?lang=en": JSON.stringify([
+      {
+        id: "ch-1",
+        source: "scraper",
+        chapter_number: "1.0",
+        chapter_title: "Prologue",
+        group_name: "ScanGroup",
+        date_added: "2026-01-01 00:00:00",
+      },
+      {
+        id: "ch-2",
+        source: "user",
+        chapter_number: "2.0",
+        chapter_title: "Chapter 2",
+        scanlator_name: "UserUpload",
+        date_added: "2026-01-02 00:00:00",
+      },
+    ]),
+    "https://mangadot.net/api/uploads/ch-2/images": JSON.stringify({
+      manga: { id: 166 },
+      images: [{ url: "/img/1.webp" }, { url: "https://cdn.mangadot.net/2.webp" }],
+    }),
+  };
+
+  const { ext } = loadExtensionBundle(
+    "javascript/manga/src/en/multisource_manga.js",
+    mocks,
+    {
+      anymex_ms_manga_enabled_sources_v2: ["mangadot"],
+    }
+  );
+
+  const search = await ext.search("Solo Leveling", 1, []);
+  assert.strictEqual(search.list.length, 1);
+  assert.strictEqual(search.list[0].name, "Solo Leveling");
+  assert.strictEqual(search.list[0].imageUrl, "https://mangadot.net/covers/166.jpg");
+  assert.strictEqual(search.hasNextPage, true);
+
+  const detail = await ext.getDetail(search.list[0].link);
+  assert.strictEqual(detail.name, "Solo Leveling");
+  assert.strictEqual(detail.status, 1);
+  assert.strictEqual(detail.chapters.length, 2);
+  assert.strictEqual(detail.chapters[0].name, "Chapter 2");
+
+  const pages = await ext.getPageList(detail.chapters[0].url);
+  assert.strictEqual(pages.length, 2);
+  assert.strictEqual(pages[0].url, "https://mangadot.net/img/1.webp");
+  assert.strictEqual(pages[1].url, "https://cdn.mangadot.net/2.webp");
+  assert.strictEqual(pages[0].headers.Referer, "https://mangadot.net/");
+  console.log("PASS: MangaDot source (RSC + chapters + pages)");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
@@ -621,6 +721,7 @@ async function testFlixImageSegmentUnwrap() {
   await testAnivexaNestedProvidersAndReanimeFallback();
   await testFlixImageSegmentUnwrap();
   await testMangaBundleAndCustomJsonSource();
+  await testMangaDotSource();
   await testNovelBundleAndFilterOverride();
   console.log("\nAll multi-source Mangayomi JS tests passed!");
 })().catch((err) => {

@@ -292,6 +292,11 @@ class MultiSourceProvider extends MProvider {
 
   getHeaders(url) {
     const u = String(url || "");
+    if (/mangadot\.net/i.test(u)) {
+      return {
+        Referer: "https://mangadot.net/",
+      };
+    }
     if (/mangadex\.(org|network)/i.test(u) || this.mediaKind === "manga") {
       return {
         Referer: "https://mangadex.org/",
