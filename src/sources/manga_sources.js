@@ -217,7 +217,7 @@ const MANGA_SOURCES = [
     baseUrl: "https://mangadex.org",
     apiUrl: "https://api.mangadex.org",
     lang: "en",
-    enabledByDefault: true,
+    enabledByDefault: false,
     extraPreferences: [
       {
         key: "anymex_ms_manga_mangadex_datasaver",

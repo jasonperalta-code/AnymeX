@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 2,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.4.1",
+  "version": "0.4.2",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "novel/src/en/multisource_novel.js",
@@ -369,7 +369,7 @@ class MultiSourceProvider extends MProvider {
       return match ? [match] : all;
     }
 
-    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v3`, null);
+    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v4`, null);
     if (Array.isArray(enabledIds) && enabledIds.length > 0) {
       const filtered = all.filter((s) => enabledIds.includes(s.id));
       if (filtered.length > 0) return filtered;
@@ -605,7 +605,7 @@ class MultiSourceProvider extends MProvider {
 
     return [
       {
-        key: `${this.prefPrefix}_enabled_sources_v3`,
+        key: `${this.prefPrefix}_enabled_sources_v4`,
         multiSelectListPreference: {
           title: "Enabled Sources",
           summary: "Choose which sources this extension scrapes",

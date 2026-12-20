@@ -172,7 +172,7 @@ async function testAnimeBundle() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v3: ["anime_html_template", "anime_json_template"],
+      anymex_ms_anime_enabled_sources_v4: ["anime_html_template", "anime_json_template"],
     }
   );
   assert.strictEqual(meta.itemType, 1);
@@ -189,7 +189,7 @@ async function testAnimeBundle() {
   assert.strictEqual(popBoth.list[1].name, "Star Blade");
 
   // 2. User disables AnimeHeaven via preferences -> only AnimeGG is scraped
-  prefStore["anymex_ms_anime_enabled_sources_v3"] = ["animegg"];
+  prefStore["anymex_ms_anime_enabled_sources_v4"] = ["animegg"];
   const popOne = await ext.getPopular(1);
   assert.strictEqual(popOne.list.length, 1);
   assert.strictEqual(popOne.list[0].name, "Star Blade");
@@ -256,7 +256,7 @@ async function testMangaBundleAndCustomJsonSource() {
     mocks,
     {
       anymex_ms_manga_custom_sources: JSON.stringify(customSources),
-      anymex_ms_manga_enabled_sources_v3: ["my_custom_manga"],
+      anymex_ms_manga_enabled_sources_v4: ["my_custom_manga"],
     }
   );
   assert.strictEqual(meta.itemType, 0);
@@ -445,7 +445,7 @@ async function testAnivexaApiSource() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v3: ["anivexa"],
+      anymex_ms_anime_enabled_sources_v4: ["anivexa"],
       anymex_ms_anime_anivexa_api_url: anivexaBase,
       anymex_ms_anime_anivexa_providers: "anihq, reanime",
     }
@@ -530,7 +530,7 @@ async function testAnivexaNestedProvidersAndReanimeFallback() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v3: ["anivexa"],
+      anymex_ms_anime_enabled_sources_v4: ["anivexa"],
       anymex_ms_anime_anivexa_api_url: anivexaBase,
       anymex_ms_anime_anivexa_providers: "reanime",
     }
@@ -689,7 +689,7 @@ async function testMangaDotSource() {
     "javascript/manga/src/en/multisource_manga.js",
     mocks,
     {
-      anymex_ms_manga_enabled_sources_v3: ["mangadot"],
+      anymex_ms_manga_enabled_sources_v4: ["mangadot"],
     }
   );
 
