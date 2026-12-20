@@ -204,6 +204,14 @@ async function testAnimeBundle() {
   assert.strictEqual(detail.name, "Star Blade");
   assert.strictEqual(detail.chapters.length, 1);
 
+  // Prefixed / relative URLs (e.g. if AnymeX prepends baseUrl or '/') still resolve cleanly
+  const detailPrefixed = await ext.getDetail(
+    `https://multisource.local/${popOne.list[0].link}`
+  );
+  assert.strictEqual(detailPrefixed.name, "Star Blade");
+  const detailSlash = await ext.getDetail(`/${popOne.list[0].link}`);
+  assert.strictEqual(detailSlash.name, "Star Blade");
+
   const videos = await ext.getVideoList(detail.chapters[0].url);
   assert.strictEqual(videos.length, 1);
   assert.strictEqual(videos[0].url, "https://stream.test/ep1.m3u8");

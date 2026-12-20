@@ -24,13 +24,24 @@ function encodeSourceLink(sourceId, rawUrl) {
 }
 
 function decodeSourceLink(encoded) {
-  if (!encoded || !encoded.startsWith(LINK_PREFIX)) {
-    return { sourceId: null, url: encoded || "" };
+  let raw = String(encoded || "").trim();
+  if (!raw) {
+    return { sourceId: null, url: "" };
   }
-  const rest = encoded.slice(LINK_PREFIX.length);
+  let idx = raw.indexOf(LINK_PREFIX);
+  if (idx === -1 && /src%3a%3a/i.test(raw)) {
+    try {
+      raw = decodeURIComponent(raw);
+      idx = raw.indexOf(LINK_PREFIX);
+    } catch (_) {}
+  }
+  if (idx === -1) {
+    return { sourceId: null, url: raw };
+  }
+  const rest = raw.slice(idx + LINK_PREFIX.length);
   const sep = rest.indexOf("::");
   if (sep === -1) {
-    return { sourceId: null, url: encoded };
+    return { sourceId: null, url: raw };
   }
   return {
     sourceId: rest.slice(0, sep),
@@ -374,9 +385,29 @@ class MultiSourceProvider extends MProvider {
     );
   }
 
-  async getDetail(encodedUrl) {
+  _resolveRoute(encodedUrl) {
     const { sourceId, url } = decodeSourceLink(encodedUrl);
-    const src = this.getSourceById(sourceId);
+    let src = sourceId ? this.getSourceById(sourceId) : null;
+    if (!src) {
+      const all = this.getAllSources();
+      if (url && /^https?:\/\//i.test(url)) {
+        src = all.find(
+          (s) => s.baseUrl && url.toLowerCase().startsWith(s.baseUrl.replace(/\/+$/, "").toLowerCase())
+        );
+      }
+      if (!src) {
+        src = this.getSourceById(null);
+      }
+    }
+    const safeUrl =
+      url && !/^https?:\/\//i.test(url) && src && src.baseUrl
+        ? resolveUrl(src.baseUrl, url)
+        : url;
+    return { src, url: safeUrl };
+  }
+
+  async getDetail(encodedUrl) {
+    const { src, url } = this._resolveRoute(encodedUrl);
     const ctx = this.createContext();
     const detail = await src.getDetail(ctx, url);
 
@@ -400,22 +431,19 @@ class MultiSourceProvider extends MProvider {
   }
 
   async getPageList(encodedUrl) {
-    const { sourceId, url } = decodeSourceLink(encodedUrl);
-    const src = this.getSourceById(sourceId);
+    const { src, url } = this._resolveRoute(encodedUrl);
     if (!src.getPageList) return [];
     return src.getPageList(this.createContext(), url);
   }
 
   async getVideoList(encodedUrl) {
-    const { sourceId, url } = decodeSourceLink(encodedUrl);
-    const src = this.getSourceById(sourceId);
+    const { src, url } = this._resolveRoute(encodedUrl);
     if (!src.getVideoList) return [];
     return src.getVideoList(this.createContext(), url);
   }
 
   async getHtmlContent(name, encodedUrl) {
-    const { sourceId, url } = decodeSourceLink(encodedUrl);
-    const src = this.getSourceById(sourceId);
+    const { src, url } = this._resolveRoute(encodedUrl);
     if (!src.getHtmlContent) return "";
     return src.getHtmlContent(this.createContext(), name, url);
   }
