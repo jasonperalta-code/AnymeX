@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.3.9",
+  "version": "0.4.0",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -369,7 +369,7 @@ class MultiSourceProvider extends MProvider {
       return match ? [match] : all;
     }
 
-    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v2`, null);
+    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v3`, null);
     if (Array.isArray(enabledIds) && enabledIds.length > 0) {
       const filtered = all.filter((s) => enabledIds.includes(s.id));
       if (filtered.length > 0) return filtered;
@@ -535,6 +535,13 @@ class MultiSourceProvider extends MProvider {
       scanlator: ch.scanlator || src.name,
     }));
 
+    if (chapters.length === 0) {
+      const diag = detail._diag ? ` | ${detail._diag}` : "";
+      throw new Error(
+        `[Bug Report] 0 chapters from "${src.id}" (url=${url}, title=${detail.name || "?"}${diag})`
+      );
+    }
+
     return {
       name: detail.name || "",
       imageUrl: detail.imageUrl || "",
@@ -598,7 +605,7 @@ class MultiSourceProvider extends MProvider {
 
     return [
       {
-        key: `${this.prefPrefix}_enabled_sources_v2`,
+        key: `${this.prefPrefix}_enabled_sources_v3`,
         multiSelectListPreference: {
           title: "Enabled Sources",
           summary: "Choose which sources this extension scrapes",
@@ -827,6 +834,10 @@ const MANGA_SOURCES = [
         status: 5,
         genre: [],
         chapters,
+        _diag:
+          chapters.length === 0
+            ? `HTTP ${res && res.statusCode ? res.statusCode : "?"}, htmlLen=${html.length}`
+            : "",
       };
     },
 
@@ -977,6 +988,7 @@ const MANGA_SOURCES = [
 
       // Fetch chapters (paginated up to 500 chapters)
       const chapters = [];
+      let skippedExternal = 0;
       const limit = 100;
       let offset = 0;
       let total = 1;
@@ -1000,7 +1012,10 @@ const MANGA_SOURCES = [
         for (const ch of rows) {
           const ca = ch.attributes || {};
           // Skip external-only chapters (e.g. MangaPlus 1-page redirect stubs)
-          if (ca.externalUrl) continue;
+          if (ca.externalUrl) {
+            skippedExternal += 1;
+            continue;
+          }
           const vol = ca.volume ? `Vol.${ca.volume} ` : "";
           const chNum = ca.chapter ? `Ch.${ca.chapter}` : "Oneshot";
           const chTitle = ca.title ? ` - ${ca.title}` : "";
@@ -1031,6 +1046,10 @@ const MANGA_SOURCES = [
         status: mapMangaDexStatus(attrs.status),
         genre,
         chapters,
+        _diag:
+          chapters.length === 0
+            ? `feedTotal=${total}, skippedExternal=${skippedExternal} (licensed external-only on MangaDex; tap 'Wrong Title?' and pick MangaPill/BaeToon)`
+            : "",
       };
     },
 
@@ -1072,7 +1091,7 @@ const MANGA_SOURCES = [
     name: "MangaDot",
     baseUrl: "https://mangadot.net",
     lang: "en",
-    enabledByDefault: true,
+    enabledByDefault: false,
     extraPreferences: [
       {
         key: "anymex_ms_manga_mangadot_nsfw",

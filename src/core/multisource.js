@@ -351,7 +351,7 @@ class MultiSourceProvider extends MProvider {
       return match ? [match] : all;
     }
 
-    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v2`, null);
+    const enabledIds = this.safePrefGet(`${this.prefPrefix}_enabled_sources_v3`, null);
     if (Array.isArray(enabledIds) && enabledIds.length > 0) {
       const filtered = all.filter((s) => enabledIds.includes(s.id));
       if (filtered.length > 0) return filtered;
@@ -517,6 +517,13 @@ class MultiSourceProvider extends MProvider {
       scanlator: ch.scanlator || src.name,
     }));
 
+    if (chapters.length === 0) {
+      const diag = detail._diag ? ` | ${detail._diag}` : "";
+      throw new Error(
+        `[Bug Report] 0 chapters from "${src.id}" (url=${url}, title=${detail.name || "?"}${diag})`
+      );
+    }
+
     return {
       name: detail.name || "",
       imageUrl: detail.imageUrl || "",
@@ -580,7 +587,7 @@ class MultiSourceProvider extends MProvider {
 
     return [
       {
-        key: `${this.prefPrefix}_enabled_sources_v2`,
+        key: `${this.prefPrefix}_enabled_sources_v3`,
         multiSelectListPreference: {
           title: "Enabled Sources",
           summary: "Choose which sources this extension scrapes",

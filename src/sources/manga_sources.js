@@ -183,6 +183,10 @@ const MANGA_SOURCES = [
         status: 5,
         genre: [],
         chapters,
+        _diag:
+          chapters.length === 0
+            ? `HTTP ${res && res.statusCode ? res.statusCode : "?"}, htmlLen=${html.length}`
+            : "",
       };
     },
 
@@ -333,6 +337,7 @@ const MANGA_SOURCES = [
 
       // Fetch chapters (paginated up to 500 chapters)
       const chapters = [];
+      let skippedExternal = 0;
       const limit = 100;
       let offset = 0;
       let total = 1;
@@ -356,7 +361,10 @@ const MANGA_SOURCES = [
         for (const ch of rows) {
           const ca = ch.attributes || {};
           // Skip external-only chapters (e.g. MangaPlus 1-page redirect stubs)
-          if (ca.externalUrl) continue;
+          if (ca.externalUrl) {
+            skippedExternal += 1;
+            continue;
+          }
           const vol = ca.volume ? `Vol.${ca.volume} ` : "";
           const chNum = ca.chapter ? `Ch.${ca.chapter}` : "Oneshot";
           const chTitle = ca.title ? ` - ${ca.title}` : "";
@@ -387,6 +395,10 @@ const MANGA_SOURCES = [
         status: mapMangaDexStatus(attrs.status),
         genre,
         chapters,
+        _diag:
+          chapters.length === 0
+            ? `feedTotal=${total}, skippedExternal=${skippedExternal} (licensed external-only on MangaDex; tap 'Wrong Title?' and pick MangaPill/BaeToon)`
+            : "",
       };
     },
 
@@ -428,7 +440,7 @@ const MANGA_SOURCES = [
     name: "MangaDot",
     baseUrl: "https://mangadot.net",
     lang: "en",
-    enabledByDefault: true,
+    enabledByDefault: false,
     extraPreferences: [
       {
         key: "anymex_ms_manga_mangadot_nsfw",
