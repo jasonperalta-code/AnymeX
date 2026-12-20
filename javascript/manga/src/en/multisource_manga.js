@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -460,6 +460,17 @@ class MultiSourceProvider extends MProvider {
         src = all.find(
           (s) => s.baseUrl && url.toLowerCase().startsWith(s.baseUrl.replace(/\/+$/, "").toLowerCase())
         );
+      }
+      if (!src && url) {
+        if (/anime\.php\?|gate\.php/i.test(url)) {
+          src = all.find((s) => s.id === "animeheaven");
+        } else if (/\/?series\/|-episode-\d+/i.test(url)) {
+          src = all.find((s) => s.id === "animegg");
+        } else if (/\/api\/v1\/anime\/|\/api\/flix\//i.test(url)) {
+          src = all.find((s) => s.id === "reanime");
+        } else if (/\/watch\/|anilist\.co\/anime\//i.test(url)) {
+          src = all.find((s) => s.id === "anivexa");
+        }
       }
       if (!src) {
         src = this.getSourceById(null);

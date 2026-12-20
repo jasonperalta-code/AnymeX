@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -460,6 +460,17 @@ class MultiSourceProvider extends MProvider {
         src = all.find(
           (s) => s.baseUrl && url.toLowerCase().startsWith(s.baseUrl.replace(/\/+$/, "").toLowerCase())
         );
+      }
+      if (!src && url) {
+        if (/anime\.php\?|gate\.php/i.test(url)) {
+          src = all.find((s) => s.id === "animeheaven");
+        } else if (/\/?series\/|-episode-\d+/i.test(url)) {
+          src = all.find((s) => s.id === "animegg");
+        } else if (/\/api\/v1\/anime\/|\/api\/flix\//i.test(url)) {
+          src = all.find((s) => s.id === "reanime");
+        } else if (/\/watch\/|anilist\.co\/anime\//i.test(url)) {
+          src = all.find((s) => s.id === "anivexa");
+        }
       }
       if (!src) {
         src = this.getSourceById(null);
@@ -1098,6 +1109,14 @@ const ANIME_SOURCES = [
       }
 
       episodes.sort((a, b) => a.num - b.num);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`[animeheaven] HTTP ${res.statusCode} for ${url}`);
+      }
+      if (episodes.length === 0) {
+        throw new Error(
+          `[animeheaven] 0 episodes (HTTP ${res && res.statusCode ? res.statusCode : "?"}, len=${html.length}, url=${url}, title=${name})`
+        );
+      }
       return {
         name,
         imageUrl,
@@ -1292,6 +1311,14 @@ const ANIME_SOURCES = [
       }
 
       episodes.sort((a, b) => a.num - b.num);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`[animegg] HTTP ${res.statusCode} for ${url}`);
+      }
+      if (episodes.length === 0) {
+        throw new Error(
+          `[animegg] 0 episodes (HTTP ${res && res.statusCode ? res.statusCode : "?"}, len=${html.length}, url=${url}, title=${name})`
+        );
+      }
       return {
         name,
         imageUrl: "",

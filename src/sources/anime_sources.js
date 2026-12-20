@@ -505,6 +505,14 @@ const ANIME_SOURCES = [
       }
 
       episodes.sort((a, b) => a.num - b.num);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`[animeheaven] HTTP ${res.statusCode} for ${url}`);
+      }
+      if (episodes.length === 0) {
+        throw new Error(
+          `[animeheaven] 0 episodes (HTTP ${res && res.statusCode ? res.statusCode : "?"}, len=${html.length}, url=${url}, title=${name})`
+        );
+      }
       return {
         name,
         imageUrl,
@@ -699,6 +707,14 @@ const ANIME_SOURCES = [
       }
 
       episodes.sort((a, b) => a.num - b.num);
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`[animegg] HTTP ${res.statusCode} for ${url}`);
+      }
+      if (episodes.length === 0) {
+        throw new Error(
+          `[animegg] 0 episodes (HTTP ${res && res.statusCode ? res.statusCode : "?"}, len=${html.length}, url=${url}, title=${name})`
+        );
+      }
       return {
         name,
         imageUrl: "",
