@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.3",
+  "version": "0.3.4",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -398,13 +398,22 @@ class MultiSourceProvider extends MProvider {
     const ctx = this.createContext();
     const combined = [];
     const errors = [];
+    const diags = [];
     let hasNextPage = false;
+
+    if (!sources || sources.length === 0) {
+      throw new Error("No enabled sources selected");
+    }
 
     for (const src of sources) {
       try {
         const res = await fn(src, ctx);
-        if (res && Array.isArray(res.list)) {
+        if (res && Array.isArray(res.list) && res.list.length > 0) {
           combined.push(...this.tagItems(src, res.list));
+        } else if (res && res._diag) {
+          diags.push(`${src.id}: ${res._diag}`);
+        } else {
+          diags.push(`${src.id}: 0 items`);
         }
         if (res && res.hasNextPage) {
           hasNextPage = true;
@@ -418,6 +427,9 @@ class MultiSourceProvider extends MProvider {
 
     if (combined.length === 0 && errors.length > 0) {
       throw new Error(`All sources failed (${errors.join(" | ")})`);
+    }
+    if (combined.length === 0 && diags.length > 0) {
+      throw new Error(`No results (${diags.join(" | ")})`);
     }
 
     return { list: combined, hasNextPage };
@@ -1051,6 +1063,11 @@ const ANIME_SOURCES = [
           return score(bc) - score(ac);
         });
       }
+      if (parsed.list.length === 0) {
+        const body = res.body || "";
+        const tm = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        parsed._diag = `HTTP ${res.statusCode || "?"}, len=${body.length}, title=${tm ? stripHtmlTags(tm[1]).slice(0, 50) : "none"}`;
+      }
       return parsed;
     },
     async getDetail(ctx, url) {
@@ -1285,8 +1302,14 @@ const ANIME_SOURCES = [
           this._headers()
         );
         if (!retryRes.statusCode || retryRes.statusCode < 400) {
-          return this._parseSeriesList(retryRes.body || "");
+          const retryParsed = this._parseSeriesList(retryRes.body || "");
+          if (retryParsed.list.length > 0) return retryParsed;
         }
+      }
+      if (parsed.list.length === 0) {
+        const body = res.body || "";
+        const tm = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        parsed._diag = `HTTP ${res.statusCode || "?"}, len=${body.length}, title=${tm ? stripHtmlTags(tm[1]).slice(0, 50) : "none"}`;
       }
       return parsed;
     },

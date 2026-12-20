@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 2,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.3",
+  "version": "0.3.4",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "novel/src/en/multisource_novel.js",
@@ -398,13 +398,22 @@ class MultiSourceProvider extends MProvider {
     const ctx = this.createContext();
     const combined = [];
     const errors = [];
+    const diags = [];
     let hasNextPage = false;
+
+    if (!sources || sources.length === 0) {
+      throw new Error("No enabled sources selected");
+    }
 
     for (const src of sources) {
       try {
         const res = await fn(src, ctx);
-        if (res && Array.isArray(res.list)) {
+        if (res && Array.isArray(res.list) && res.list.length > 0) {
           combined.push(...this.tagItems(src, res.list));
+        } else if (res && res._diag) {
+          diags.push(`${src.id}: ${res._diag}`);
+        } else {
+          diags.push(`${src.id}: 0 items`);
         }
         if (res && res.hasNextPage) {
           hasNextPage = true;
@@ -418,6 +427,9 @@ class MultiSourceProvider extends MProvider {
 
     if (combined.length === 0 && errors.length > 0) {
       throw new Error(`All sources failed (${errors.join(" | ")})`);
+    }
+    if (combined.length === 0 && diags.length > 0) {
+      throw new Error(`No results (${diags.join(" | ")})`);
     }
 
     return { list: combined, hasNextPage };

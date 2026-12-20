@@ -441,6 +441,11 @@ const ANIME_SOURCES = [
           return score(bc) - score(ac);
         });
       }
+      if (parsed.list.length === 0) {
+        const body = res.body || "";
+        const tm = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        parsed._diag = `HTTP ${res.statusCode || "?"}, len=${body.length}, title=${tm ? stripHtmlTags(tm[1]).slice(0, 50) : "none"}`;
+      }
       return parsed;
     },
     async getDetail(ctx, url) {
@@ -675,8 +680,14 @@ const ANIME_SOURCES = [
           this._headers()
         );
         if (!retryRes.statusCode || retryRes.statusCode < 400) {
-          return this._parseSeriesList(retryRes.body || "");
+          const retryParsed = this._parseSeriesList(retryRes.body || "");
+          if (retryParsed.list.length > 0) return retryParsed;
         }
+      }
+      if (parsed.list.length === 0) {
+        const body = res.body || "";
+        const tm = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        parsed._diag = `HTTP ${res.statusCode || "?"}, len=${body.length}, title=${tm ? stripHtmlTags(tm[1]).slice(0, 50) : "none"}`;
       }
       return parsed;
     },
