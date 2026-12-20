@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -986,8 +986,8 @@ const MANGA_SOURCES = [
             .filter(Boolean)
         : [];
 
-      // Fetch chapters (paginated up to 500 chapters)
-      const chapters = [];
+      // Fetch chapters (paginated up to 500 chapters) and deduplicate by chapter number
+      const byChapterKey = new Map();
       let skippedExternal = 0;
       const limit = 100;
       let offset = 0;
@@ -1016,6 +1016,9 @@ const MANGA_SOURCES = [
             skippedExternal += 1;
             continue;
           }
+          const pagesCount = Number(ca.pages) || 0;
+          if (pagesCount === 0) continue;
+
           const vol = ca.volume ? `Vol.${ca.volume} ` : "";
           const chNum = ca.chapter ? `Ch.${ca.chapter}` : "Oneshot";
           const chTitle = ca.title ? ` - ${ca.title}` : "";
@@ -1024,18 +1027,40 @@ const MANGA_SOURCES = [
             (r) => r.type === "scanlation_group" && r.attributes && r.attributes.name
           );
           const dateUpload = ca.publishAt ? `${Date.parse(ca.publishAt) || ""}` : "";
+          const num = ca.chapter !== null && ca.chapter !== undefined ? parseFloat(ca.chapter) : NaN;
+          const dedupeKey = Number.isFinite(num)
+            ? `num:${num}`
+            : `id:${ch.id}`;
 
-          chapters.push({
+          const candidate = {
+            num,
+            pagesCount,
             name: `${vol}${chNum}${chTitle}`.trim(),
             url: `${this.apiUrl}/at-home/server/${ch.id}`,
             dateUpload,
             scanlator: groupRel ? groupRel.attributes.name : "MangaDex",
-          });
+          };
+          const existing = byChapterKey.get(dedupeKey);
+          if (!existing || candidate.pagesCount > existing.pagesCount) {
+            byChapterKey.set(dedupeKey, candidate);
+          }
         }
 
         offset += limit;
         fetches += 1;
       }
+
+      const chapters = Array.from(byChapterKey.values())
+        .sort((a, b) => {
+          if (Number.isFinite(a.num) && Number.isFinite(b.num)) return b.num - a.num;
+          return 0;
+        })
+        .map(({ name: chName, url: chUrl, dateUpload, scanlator }) => ({
+          name: chName,
+          url: chUrl,
+          dateUpload,
+          scanlator,
+        }));
 
       return {
         name: pickMangaDexTitle(attrs),
@@ -1445,24 +1470,57 @@ const MANGA_SOURCES = [
       );
       const imageUrl = ogImgMatch ? ogImgMatch[1] : "";
 
-      const chapters = [];
-      const seenCh = new Set();
+      const byChapterKey = new Map();
       const chRe =
-        /\{"id":"([a-f0-9]+)","title":"([^"]+)","href":"(\/chapter-detail\/[a-f0-9]+)"(?:,"datetime":"([^"]*)")?[^}]*\}/g;
+        /\{"id":"([a-f0-9]+)","title":"([^"]+)","href":"(\/chapter-detail\/[a-f0-9]+)"[^}]*\}/g;
       let m;
       while ((m = chRe.exec(unesc)) !== null) {
-        const href = m[3];
-        if (seenCh.has(href)) continue;
-        seenCh.add(href);
-        const chTitle = this._decodeEntities(m[2]).replace(/^C\.\s*/i, "Chapter ");
-        const dateUpload = m[4] ? `${Date.parse(m[4]) || ""}` : "";
-        chapters.push({
+        let obj;
+        try {
+          obj = JSON.parse(m[0]);
+        } catch (_) {
+          obj = { id: m[1], title: m[2], href: m[3] };
+        }
+        const lang = String(obj.lang || "EN").toUpperCase();
+        if (lang && lang !== "EN" && lang !== "ENGLISH") continue;
+        const pagesCount = Number(obj.pagesCount);
+        if (Number.isFinite(pagesCount) && pagesCount === 0) continue;
+
+        const chTitle = this._decodeEntities(obj.title || m[2]).replace(/^C\.\s*/i, "Chapter ");
+        const numMatch = chTitle.match(/(\d+(?:\.\d+)?)/);
+        const num = numMatch ? parseFloat(numMatch[1]) : NaN;
+        const dedupeKey = Number.isFinite(num) ? `num:${num}` : `title:${chTitle.toLowerCase()}`;
+        const dateUpload = obj.datetime ? `${Date.parse(obj.datetime) || ""}` : "";
+        const scanlator = obj.sourceName ? `BaeToon (${obj.sourceName})` : "BaeToon";
+
+        const candidate = {
+          num,
+          pagesCount: Number.isFinite(pagesCount) ? pagesCount : 0,
           name: chTitle,
-          url: `${this.baseUrl}${href}`,
+          url: `${this.baseUrl}${obj.href || m[3]}`,
           dateUpload,
-          scanlator: "BaeToon",
-        });
+          scanlator,
+        };
+
+        const existing = byChapterKey.get(dedupeKey);
+        if (!existing || candidate.pagesCount > existing.pagesCount) {
+          byChapterKey.set(dedupeKey, candidate);
+        }
       }
+
+      const chapters = Array.from(byChapterKey.values())
+        .sort((a, b) => {
+          if (Number.isFinite(a.num) && Number.isFinite(b.num)) return b.num - a.num;
+          if (Number.isFinite(a.num)) return -1;
+          if (Number.isFinite(b.num)) return 1;
+          return 0;
+        })
+        .map(({ name: chName, url: chUrl, dateUpload, scanlator }) => ({
+          name: chName,
+          url: chUrl,
+          dateUpload,
+          scanlator,
+        }));
 
       return {
         name,
@@ -1473,6 +1531,10 @@ const MANGA_SOURCES = [
         status: 5,
         genre: [],
         chapters,
+        _diag:
+          chapters.length === 0
+            ? `HTTP ${res && res.statusCode ? res.statusCode : "?"}, htmlLen=${html.length}`
+            : "",
       };
     },
 
