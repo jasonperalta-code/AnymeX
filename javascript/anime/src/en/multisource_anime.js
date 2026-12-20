@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.3.5",
+  "version": "0.3.6",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -308,7 +308,14 @@ class MultiSourceProvider extends MProvider {
     return true;
   }
 
-  getHeaders(_url) {
+  getHeaders(url) {
+    const u = String(url || "");
+    if (/mangadex\.(org|network)/i.test(u) || this.mediaKind === "manga") {
+      return {
+        Referer: "https://mangadex.org/",
+        "User-Agent": "AnymeX-MultiSource/0.3",
+      };
+    }
     return {};
   }
 

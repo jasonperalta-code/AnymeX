@@ -2,14 +2,14 @@ const mangayomiSources = [{
   "id": 901002,
   "name": "MultiSource Manga",
   "lang": "en",
-  "baseUrl": "https://multisource.local",
+  "baseUrl": "https://mangadex.org",
   "apiUrl": "",
   "iconUrl": "https://raw.githubusercontent.com/RyanYuuki/AnymeX/main/logo.png",
   "typeSource": "single",
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.3.5",
+  "version": "0.3.6",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -308,7 +308,14 @@ class MultiSourceProvider extends MProvider {
     return true;
   }
 
-  getHeaders(_url) {
+  getHeaders(url) {
+    const u = String(url || "");
+    if (/mangadex\.(org|network)/i.test(u) || this.mediaKind === "manga") {
+      return {
+        Referer: "https://mangadex.org/",
+        "User-Agent": "AnymeX-MultiSource/0.3",
+      };
+    }
     return {};
   }
 
@@ -667,12 +674,27 @@ const MANGA_SOURCES = [
     apiUrl: "https://api.mangadex.org",
     lang: "en",
     enabledByDefault: true,
+    extraPreferences: [
+      {
+        key: "anymex_ms_manga_mangadex_datasaver",
+        switchPreferenceCompat: {
+          title: "MangaDex Data Saver",
+          summary: "Load smaller compressed chapter images (faster on mobile)",
+          value: false,
+        },
+      },
+    ],
 
     _headers() {
       return {
         Accept: "application/json",
-        "User-Agent": "AnymeX-MultiSource/0.1 (iOS)",
+        Referer: "https://mangadex.org/",
+        "User-Agent": "AnymeX-MultiSource/0.3",
       };
+    },
+
+    _contentRatings() {
+      return "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica";
     },
 
     _mapList(data) {
@@ -696,9 +718,13 @@ const MANGA_SOURCES = [
       const url =
         `${this.apiUrl}/manga?limit=${limit}&offset=${offset}` +
         `&includes%5B%5D=cover_art` +
+        `&availableTranslatedLanguage%5B%5D=en` +
         `&order%5BfollowedCount%5D=desc` +
-        `&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive`;
+        this._contentRatings();
       const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDex HTTP ${res.statusCode}`);
+      }
       return this._mapList(JSON.parse(res.body));
     },
 
@@ -708,9 +734,13 @@ const MANGA_SOURCES = [
       const url =
         `${this.apiUrl}/manga?limit=${limit}&offset=${offset}` +
         `&includes%5B%5D=cover_art` +
+        `&availableTranslatedLanguage%5B%5D=en` +
         `&order%5BlatestUploadedChapter%5D=desc` +
-        `&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive`;
+        this._contentRatings();
       const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDex HTTP ${res.statusCode}`);
+      }
       return this._mapList(JSON.parse(res.body));
     },
 
@@ -722,9 +752,13 @@ const MANGA_SOURCES = [
         `${this.apiUrl}/manga?limit=${limit}&offset=${offset}` +
         `&title=${q}` +
         `&includes%5B%5D=cover_art` +
+        `&availableTranslatedLanguage%5B%5D=en` +
         `&order%5Brelevance%5D=desc` +
-        `&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive`;
+        this._contentRatings();
       const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDex HTTP ${res.statusCode}`);
+      }
       return this._mapList(JSON.parse(res.body));
     },
 
@@ -734,6 +768,9 @@ const MANGA_SOURCES = [
         `${this.apiUrl}/manga/${id}` +
         `?includes%5B%5D=author&includes%5B%5D=artist&includes%5B%5D=cover_art`;
       const res = await ctx.client.get(detailUrl, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDex HTTP ${res.statusCode}`);
+      }
       const manga = JSON.parse(res.body).data;
       const attrs = (manga && manga.attributes) || {};
       const rels = Array.isArray(manga && manga.relationships) ? manga.relationships : [];
@@ -767,8 +804,11 @@ const MANGA_SOURCES = [
           `&translatedLanguage%5B%5D=en` +
           `&order%5Bchapter%5D=desc` +
           `&includes%5B%5D=scanlation_group` +
-          `&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive`;
+          this._contentRatings();
         const feedRes = await ctx.client.get(feedUrl, this._headers());
+        if (feedRes && typeof feedRes.statusCode === "number" && feedRes.statusCode >= 400) {
+          throw new Error(`MangaDex feed HTTP ${feedRes.statusCode}`);
+        }
         const feed = JSON.parse(feedRes.body);
         total = Number(feed.total) || 0;
         const rows = Array.isArray(feed.data) ? feed.data : [];
@@ -812,122 +852,34 @@ const MANGA_SOURCES = [
 
     async getPageList(ctx, url) {
       const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`MangaDex server HTTP ${res.statusCode}`);
+      }
       const data = JSON.parse(res.body);
       const baseUrl = data.baseUrl || "";
       const chapter = data.chapter || {};
       const hash = chapter.hash || "";
-      const files = Array.isArray(chapter.data) ? chapter.data : [];
-      const headers = { Referer: `${this.baseUrl}/` };
+      const useDataSaver = Boolean(
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_manga_mangadex_datasaver", false) : false
+      );
+      const qualityPath =
+        useDataSaver && Array.isArray(chapter.dataSaver) && chapter.dataSaver.length > 0
+          ? "data-saver"
+          : "data";
+      const files =
+        qualityPath === "data-saver"
+          ? chapter.dataSaver
+          : Array.isArray(chapter.data)
+          ? chapter.data
+          : [];
+      const headers = {
+        Referer: "https://mangadex.org/",
+        "User-Agent": "AnymeX-MultiSource/0.3",
+      };
 
       return files.map((file) => ({
-        url: `${baseUrl}/data/${hash}/${file}`,
+        url: `${baseUrl}/${qualityPath}/${hash}/${file}`,
         headers,
-      }));
-    },
-  },
-  createDeclarativeAdapter({
-    id: "manga_html_template",
-    name: "Example HTML Manga Source",
-    baseUrl: "https://example-manga.invalid",
-    lang: "en",
-    enabledByDefault: false,
-    popularUrl: "/popular/{page}",
-    latestUrl: "/latest/{page}",
-    searchUrl: "/search?q={query}&page={page}",
-    listSelectors: {
-      item: "div.manga-item",
-      title: "h3.title",
-      link: "a",
-      image: "img",
-      nextPage: "a.next",
-    },
-    detailSelectors: {
-      title: "h1.manga-title",
-      description: ".description",
-      author: ".author",
-      image: ".cover img",
-      genre: ".tags a",
-      chapterItem: ".chapter-list a",
-      chapterName: "",
-      chapterLink: "",
-    },
-    pageSelectors: {
-      image: ".reader-pages img",
-      imageAttr: "src",
-    },
-  }),
-  {
-    id: "manga_json_template",
-    name: "Example JSON API Manga Source",
-    baseUrl: "https://api.example-manga.invalid",
-    lang: "en",
-    enabledByDefault: false,
-
-    async getPopular(ctx, page) {
-      const res = await ctx.client.get(`${this.baseUrl}/v1/manga?sort=popular&page=${page}`);
-      const data = JSON.parse(res.body);
-      return {
-        list: (data.items || []).map((item) => ({
-          name: item.title,
-          link: `${this.baseUrl}/v1/manga/${item.id}`,
-          imageUrl: item.cover || "",
-        })),
-        hasNextPage: Boolean(data.hasNextPage),
-      };
-    },
-
-    async getLatestUpdates(ctx, page) {
-      const res = await ctx.client.get(`${this.baseUrl}/v1/manga?sort=latest&page=${page}`);
-      const data = JSON.parse(res.body);
-      return {
-        list: (data.items || []).map((item) => ({
-          name: item.title,
-          link: `${this.baseUrl}/v1/manga/${item.id}`,
-          imageUrl: item.cover || "",
-        })),
-        hasNextPage: Boolean(data.hasNextPage),
-      };
-    },
-
-    async search(ctx, query, page) {
-      const res = await ctx.client.get(
-        `${this.baseUrl}/v1/manga/search?q=${encodeURIComponent(query)}&page=${page}`
-      );
-      const data = JSON.parse(res.body);
-      return {
-        list: (data.items || []).map((item) => ({
-          name: item.title,
-          link: `${this.baseUrl}/v1/manga/${item.id}`,
-          imageUrl: item.cover || "",
-        })),
-        hasNextPage: Boolean(data.hasNextPage),
-      };
-    },
-
-    async getDetail(ctx, url) {
-      const res = await ctx.client.get(url);
-      const data = JSON.parse(res.body);
-      return {
-        name: data.title || "",
-        imageUrl: data.cover || "",
-        description: data.description || "",
-        author: data.author || "",
-        status: data.status ?? 5,
-        genre: data.genres || [],
-        chapters: (data.chapters || []).map((ch) => ({
-          name: ch.title || `Chapter ${ch.number}`,
-          url: `${this.baseUrl}/v1/chapters/${ch.id}/pages`,
-          dateUpload: ch.publishedAt ? `${ch.publishedAt}` : "",
-        })),
-      };
-    },
-
-    async getPageList(ctx, url) {
-      const res = await ctx.client.get(url);
-      const data = JSON.parse(res.body);
-      return (data.pages || []).map((pageUrl) => ({
-        url: pageUrl,
-        headers: { Referer: `${this.baseUrl}/` },
       }));
     },
   },

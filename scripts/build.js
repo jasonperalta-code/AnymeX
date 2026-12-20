@@ -10,7 +10,7 @@ const REPO_RAW_BASE = (
   "https://raw.githubusercontent.com/jasonperalta-code/AnymeX/main"
 ).replace(/\/+$/, "");
 
-const VERSION = "0.3.5";
+const VERSION = "0.3.6";
 
 const TARGETS = [
   {
@@ -33,6 +33,7 @@ const TARGETS = [
     name: "MultiSource Manga",
     lang: "en",
     id: 901002,
+    baseUrl: "https://mangadex.org",
     sourcesVar: "MANGA_SOURCES",
     sourcesFile: "src/sources/manga_sources.js",
     pkgPath: "manga/src/en/multisource_manga.js",
@@ -70,7 +71,7 @@ function build() {
       id: t.id,
       name: t.name,
       lang: t.lang,
-      baseUrl: "https://multisource.local",
+      baseUrl: t.baseUrl || "https://multisource.local",
       apiUrl: "",
       iconUrl: t.iconUrl,
       typeSource: "single",
