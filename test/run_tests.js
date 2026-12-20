@@ -540,7 +540,7 @@ async function testAnivexaNestedProvidersAndReanimeFallback() {
   assert.strictEqual(detail.chapters.length, 1);
   assert.strictEqual(
     detail.chapters[0].url,
-    `src::anivexa::${anivexaBase}/watch/reanime/21/sub/reanime-1`
+    `${anivexaBase}/watch/reanime/21/sub/reanime-1#anymex_src=anivexa`
   );
   const videos = await anivexaExt.getVideoList(detail.chapters[0].url);
   assert.strictEqual(videos.length, 1);

@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -34,11 +34,18 @@ const mangayomiSources = [{
  */
 
 const LINK_PREFIX = "src::";
+const FRAG_KEY = "anymex_src=";
 
 function encodeSourceLink(sourceId, rawUrl) {
   if (!rawUrl) return "";
-  if (rawUrl.startsWith(LINK_PREFIX)) return rawUrl;
-  return `${LINK_PREFIX}${sourceId}::${rawUrl}`;
+  const str = String(rawUrl).trim();
+  if (!str) return "";
+  if (str.startsWith(LINK_PREFIX)) return str;
+  if (/^https?:\/\//i.test(str)) {
+    const clean = str.replace(/#anymex_src=[^#]*$/i, "");
+    return `${clean}#${FRAG_KEY}${encodeURIComponent(sourceId)}`;
+  }
+  return `${LINK_PREFIX}${sourceId}::${str}`;
 }
 
 function decodeSourceLink(encoded) {
@@ -46,6 +53,28 @@ function decodeSourceLink(encoded) {
   if (!raw) {
     return { sourceId: null, url: "" };
   }
+
+  // 1. Standard https://...#anymex_src=<sourceId> format
+  const fragMatch = raw.match(/#anymex_src=([^&#]+)$/i);
+  if (fragMatch) {
+    let sid = fragMatch[1];
+    try {
+      sid = decodeURIComponent(sid);
+    } catch (_) {}
+    let cleanUrl = raw.slice(0, fragMatch.index);
+    const nestedHttp = cleanUrl.match(/^.+\/(https?:\/\/.+)$/i);
+    if (nestedHttp) {
+      cleanUrl = nestedHttp[1];
+    } else if (/^\/+(https?:\/\/.+)$/i.test(cleanUrl)) {
+      cleanUrl = cleanUrl.replace(/^\/+/, "");
+    }
+    return {
+      sourceId: sid,
+      url: cleanUrl,
+    };
+  }
+
+  // 2. Legacy src::<sourceId>::<rawUrl> format (even if prefixed or URL-encoded)
   let idx = raw.indexOf(LINK_PREFIX);
   if (idx === -1 && /src%3a%3a/i.test(raw)) {
     try {
@@ -53,18 +82,30 @@ function decodeSourceLink(encoded) {
       idx = raw.indexOf(LINK_PREFIX);
     } catch (_) {}
   }
-  if (idx === -1) {
-    return { sourceId: null, url: raw };
+  if (idx !== -1) {
+    const rest = raw.slice(idx + LINK_PREFIX.length);
+    const sep = rest.indexOf("::");
+    if (sep !== -1) {
+      return {
+        sourceId: rest.slice(0, sep),
+        url: rest.slice(sep + 2),
+      };
+    }
   }
-  const rest = raw.slice(idx + LINK_PREFIX.length);
-  const sep = rest.indexOf("::");
-  if (sep === -1) {
-    return { sourceId: null, url: raw };
+
+  // 3. Mangled legacy link like ":animeheaven::https://..." where scheme was stripped
+  const mangled = raw.match(/^:?([a-z0-9_-]+)::(https?:\/\/.+)$/i);
+  if (mangled) {
+    return { sourceId: mangled[1], url: mangled[2] };
   }
-  return {
-    sourceId: rest.slice(0, sep),
-    url: rest.slice(sep + 2),
-  };
+
+  // 4. Plain URL (possibly with a stray prefix before https://)
+  const embeddedHttp = raw.match(/(https?:\/\/.+)$/i);
+  if (embeddedHttp && !/^https?:\/\//i.test(raw)) {
+    return { sourceId: null, url: embeddedHttp[1] };
+  }
+
+  return { sourceId: null, url: raw };
 }
 
 function resolveUrl(baseUrl, href) {
