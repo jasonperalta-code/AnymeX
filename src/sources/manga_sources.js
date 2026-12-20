@@ -472,4 +472,211 @@ const MANGA_SOURCES = [
         .map((imgUrl) => ({ url: imgUrl, headers }));
     },
   },
+  {
+    id: "baetoon",
+    name: "BaeToon (Manhwa)",
+    baseUrl: "https://baetoon.com",
+    lang: "en",
+    enabledByDefault: true,
+
+    _headers(referer) {
+      return {
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Referer: referer || `${this.baseUrl}/`,
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      };
+    },
+
+    _decodeEntities(str) {
+      return String(str || "")
+        .replace(/&#x27;|&#39;|&#039;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+    },
+
+    _parseTitleCards(html) {
+      const list = [];
+      const seen = new Set();
+      const raw = String(html || "");
+
+      // 1. Parse SSR HTML anchor cards (<a ... href="/title-detail/..."><img src="..." alt="... cover">)
+      const cardRe =
+        /<a\b[^>]*href=["'](\/title-detail\/[^"'?#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = cardRe.exec(raw)) !== null) {
+        const href = m[1];
+        if (seen.has(href)) continue;
+        const inner = m[2];
+        const imgMatch = inner.match(/<img\b([^>]*)>/i);
+        const imgAttrs = imgMatch ? imgMatch[1] : "";
+        const srcMatch = imgAttrs.match(/\bsrc=["']([^"']+)["']/i);
+        const altMatch = imgAttrs.match(/\balt=["']([^"']+)["']/i);
+        const rawTitle =
+          (altMatch ? this._decodeEntities(altMatch[1]).replace(/\s+cover$/i, "").trim() : "") ||
+          this._decodeEntities(inner.replace(/<[^>]+>/g, " "));
+        if (!rawTitle || rawTitle.length < 2) continue;
+        const imageUrl = srcMatch ? srcMatch[1] : "";
+        seen.add(href);
+        list.push({
+          name: rawTitle,
+          link: `${this.baseUrl}${href}`,
+          imageUrl,
+        });
+      }
+
+      // 2. Fallback to embedded Next.js JSON objects if HTML cards were sparse
+      if (list.length === 0) {
+        const unesc = raw.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+        const jsonRe =
+          /"href":"(\/title-detail\/[^"]+)","title":"([^"]+)","cover":"([^"]*)"/g;
+        while ((m = jsonRe.exec(unesc)) !== null) {
+          const href = m[1];
+          if (seen.has(href)) continue;
+          seen.add(href);
+          list.push({
+            name: this._decodeEntities(m[2]),
+            link: `${this.baseUrl}${href}`,
+            imageUrl: m[3] || "",
+          });
+        }
+      }
+
+      return list;
+    },
+
+    async getPopular(ctx, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const url = p > 1 ? `${this.baseUrl}/latest-updates?page=${p}` : `${this.baseUrl}/`;
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`BaeToon HTTP ${res.statusCode}`);
+      }
+      const list = this._parseTitleCards(res.body);
+      return { list, hasNextPage: list.length >= 10 };
+    },
+
+    async getLatestUpdates(ctx, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const res = await ctx.client.get(
+        `${this.baseUrl}/latest-updates?page=${p}`,
+        this._headers()
+      );
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`BaeToon HTTP ${res.statusCode}`);
+      }
+      const list = this._parseTitleCards(res.body);
+      return { list, hasNextPage: list.length >= 10 };
+    },
+
+    async search(ctx, query, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const q = String(query || "").trim();
+      const url = `${this.baseUrl}/search?q=${encodeURIComponent(q)}&page=${p}`;
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`BaeToon HTTP ${res.statusCode}`);
+      }
+      const list = this._parseTitleCards(res.body);
+      return { list, hasNextPage: list.length >= 15 };
+    },
+
+    async getDetail(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`BaeToon detail HTTP ${res.statusCode}`);
+      }
+      const html = String(res.body || "");
+      const unesc = html.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+
+      const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      const ogTitleMatch = html.match(
+        /<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i
+      );
+      const name = this._decodeEntities(
+        (h1Match ? h1Match[1].replace(/<[^>]+>/g, " ") : "") ||
+          (ogTitleMatch ? ogTitleMatch[1].replace(/\s*[-|]\s*BaeToon.*$/i, "") : "") ||
+          "BaeToon"
+      );
+
+      const ogDescMatch = html.match(
+        /<meta\b[^>]*property=["']og:description["'][^>]*content=["']([^"']+)["']/i
+      );
+      const description = ogDescMatch ? this._decodeEntities(ogDescMatch[1]) : "";
+
+      const ogImgMatch = html.match(
+        /<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i
+      );
+      const imageUrl = ogImgMatch ? ogImgMatch[1] : "";
+
+      const chapters = [];
+      const seenCh = new Set();
+      const chRe =
+        /\{"id":"([a-f0-9]+)","title":"([^"]+)","href":"(\/chapter-detail\/[a-f0-9]+)"(?:,"datetime":"([^"]*)")?[^}]*\}/g;
+      let m;
+      while ((m = chRe.exec(unesc)) !== null) {
+        const href = m[3];
+        if (seenCh.has(href)) continue;
+        seenCh.add(href);
+        const chTitle = this._decodeEntities(m[2]).replace(/^C\.\s*/i, "Chapter ");
+        const dateUpload = m[4] ? `${Date.parse(m[4]) || ""}` : "";
+        chapters.push({
+          name: chTitle,
+          url: `${this.baseUrl}${href}`,
+          dateUpload,
+          scanlator: "BaeToon",
+        });
+      }
+
+      return {
+        name,
+        imageUrl,
+        description,
+        author: "",
+        artist: "",
+        status: 5,
+        genre: [],
+        chapters,
+      };
+    },
+
+    async getPageList(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`BaeToon chapter HTTP ${res.statusCode}`);
+      }
+      const html = String(res.body || "");
+      const pages = [];
+      const seen = new Set();
+      const headers = { Referer: `${this.baseUrl}/` };
+
+      const imgRe =
+        /<img\b[^>]*src=["'](https?:\/\/[^"']+\/(?:storage|chapters?)\/[^"']+\.(?:webp|jpg|jpeg|png)(?:\?[^"']*)?)["'][^>]*>/gi;
+      let m;
+      while ((m = imgRe.exec(html)) !== null) {
+        const imgUrl = m[1];
+        if (seen.has(imgUrl)) continue;
+        seen.add(imgUrl);
+        pages.push({ url: imgUrl, headers });
+      }
+
+      if (pages.length === 0) {
+        const unesc = html.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+        const fallbackRe =
+          /(https?:\/\/[^"'\s\\]+\/storage\/[^"'\s\\]+\.(?:webp|jpg|jpeg|png)(?:\?[^"'\s\\]*)?)/gi;
+        while ((m = fallbackRe.exec(unesc)) !== null) {
+          const imgUrl = m[1];
+          if (seen.has(imgUrl)) continue;
+          seen.add(imgUrl);
+          pages.push({ url: imgUrl, headers });
+        }
+      }
+
+      return pages;
+    },
+  },
 ];
