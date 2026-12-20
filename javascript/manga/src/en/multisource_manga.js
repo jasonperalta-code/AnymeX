@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.4.2",
+  "version": "0.4.3",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -1544,26 +1544,29 @@ const MANGA_SOURCES = [
         throw new Error(`BaeToon chapter HTTP ${res.statusCode}`);
       }
       const html = String(res.body || "");
+      const unesc = html.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
       const pages = [];
       const seen = new Set();
       const headers = { Referer: `${this.baseUrl}/` };
 
-      const imgRe =
-        /<img\b[^>]*src=["'](https?:\/\/[^"']+\/(?:storage|chapters?)\/[^"']+\.(?:webp|jpg|jpeg|png)(?:\?[^"']*)?)["'][^>]*>/gi;
+      // BaeToon SSR only renders the first ~2 <img> tags; all chapter pages live in __next_f JSON
+      const storageRe =
+        /(https?:\/\/[^"'\s\\<>]+\/(?:storage|chapters?)\/[^"'\s\\<>]+\.(?:webp|jpg|jpeg|png)(?:\?[^"'\s\\<>]*)?)/gi;
       let m;
-      while ((m = imgRe.exec(html)) !== null) {
+      while ((m = storageRe.exec(unesc)) !== null) {
         const imgUrl = m[1];
+        if (/\/covers?\//i.test(imgUrl)) continue;
         if (seen.has(imgUrl)) continue;
         seen.add(imgUrl);
         pages.push({ url: imgUrl, headers });
       }
 
       if (pages.length === 0) {
-        const unesc = html.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-        const fallbackRe =
-          /(https?:\/\/[^"'\s\\]+\/storage\/[^"'\s\\]+\.(?:webp|jpg|jpeg|png)(?:\?[^"'\s\\]*)?)/gi;
-        while ((m = fallbackRe.exec(unesc)) !== null) {
+        const imgRe =
+          /<img\b[^>]*src=["'](https?:\/\/[^"']+\.(?:webp|jpg|jpeg|png)(?:\?[^"']*)?)["'][^>]*>/gi;
+        while ((m = imgRe.exec(html)) !== null) {
           const imgUrl = m[1];
+          if (/cover|og_image|favicon|logo|avatar/i.test(imgUrl)) continue;
           if (seen.has(imgUrl)) continue;
           seen.add(imgUrl);
           pages.push({ url: imgUrl, headers });
