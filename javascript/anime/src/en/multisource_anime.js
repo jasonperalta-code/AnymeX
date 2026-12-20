@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
