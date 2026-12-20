@@ -641,11 +641,26 @@ function decryptFlixManifest(bodyBuffer, playlistKey) {
   return text;
 }
 
-function getManifestUrls(m3u8Text) {
+function resolveManifestUrl(line, baseUrl) {
+  if (!baseUrl || /^https?:\/\//i.test(line)) return line;
+  try {
+    return new URL(line, baseUrl).toString();
+  } catch {
+    if (line.startsWith("/")) {
+      const originMatch = String(baseUrl).match(/^(https?:\/\/[^/]+)/i);
+      return originMatch ? `${originMatch[1]}${line}` : line;
+    }
+    const dir = String(baseUrl).replace(/[?#].*$/, "").replace(/\/[^/]*$/, "/");
+    return `${dir}${line}`;
+  }
+}
+
+function getManifestUrls(m3u8Text, baseUrl) {
   return String(m3u8Text || "")
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("#"));
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => resolveManifestUrl(line, baseUrl));
 }
 
 async function fetchAndDecryptFlixManifest(manifestUrl, playlistKey, client) {
@@ -881,7 +896,10 @@ const ANIME_SOURCES = [
                     pKey,
                     ctx.client
                   );
-                  const manifestUrls = getManifestUrls(m3u8Text);
+                  const isMaster = /#EXT-X-STREAM-INF/i.test(m3u8Text);
+                  const manifestUrls = isMaster
+                    ? getManifestUrls(m3u8Text, streamData.url)
+                    : [];
                   if (manifestUrls.length > 0) {
                     resolvedUrls = manifestUrls;
                   }
@@ -890,13 +908,19 @@ const ANIME_SOURCES = [
                 }
               }
               for (const streamUrl of resolvedUrls) {
+                const isFlix = /flixcloud\.cc/i.test(streamUrl) || !!pKey;
                 videos.push({
                   url: streamUrl,
                   originalUrl: streamData.url,
                   quality: label,
-                  headers: {
-                    Referer: `${this.baseUrl}/`,
-                  },
+                  headers: isFlix
+                    ? {
+                        Referer: "https://flixcloud.cc/",
+                        Origin: "https://flixcloud.cc",
+                      }
+                    : {
+                        Referer: `${this.baseUrl}/`,
+                      },
                   subtitles,
                 });
               }
@@ -1116,7 +1140,8 @@ const ANIME_SOURCES = [
               pKey,
               ctx.client
             );
-            const manifestUrls = getManifestUrls(m3u8Text);
+            const isMaster = /#EXT-X-STREAM-INF/i.test(m3u8Text);
+            const manifestUrls = isMaster ? getManifestUrls(m3u8Text, src.url) : [];
             if (manifestUrls.length > 0) {
               resolvedUrls = manifestUrls;
             }
