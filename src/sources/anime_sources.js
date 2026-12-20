@@ -1321,4 +1321,313 @@ const ANIME_SOURCES = [
       return extractAnivexaVideos(data, url, ctx.client);
     },
   },
+  {
+    id: "animepahe",
+    name: "AnimePahe",
+    baseUrl: "https://animepahe.pw",
+    lang: "en",
+    enabledByDefault: false,
+    extraPreferences: [
+      {
+        key: "anymex_ms_anime_animepahe_base_url",
+        editTextPreference: {
+          title: "AnimePahe Base URL",
+          summary: "AnimePahe domain (default: https://animepahe.pw)",
+          value: "https://animepahe.pw",
+          dialogTitle: "AnimePahe Base URL",
+          dialogMessage: "Enter AnimePahe base URL (no trailing slash):",
+          text: "https://animepahe.pw",
+        },
+      },
+      {
+        key: "anymex_ms_anime_animepahe_cookie",
+        editTextPreference: {
+          title: "AnimePahe Cookie",
+          summary: "Cookie header for animepahe.pw (e.g. cf_clearance=...; __ddg1_=...)",
+          value: "",
+          dialogTitle: "AnimePahe Cookie",
+          dialogMessage: "Paste your animepahe.pw Cookie header string:",
+          text: "",
+        },
+      },
+      {
+        key: "anymex_ms_anime_kwik_cookie",
+        editTextPreference: {
+          title: "Kwik Cookie (kwik.cx)",
+          summary: "Cookie header for kwik.cx (e.g. cf_clearance=...; kwik_session=...; srv=s0)",
+          value: "",
+          dialogTitle: "Kwik Cookie",
+          dialogMessage: "Paste your kwik.cx Cookie header string:",
+          text: "",
+        },
+      },
+      {
+        key: "anymex_ms_anime_animepahe_ua",
+        editTextPreference: {
+          title: "AnimePahe / Kwik User-Agent",
+          summary: "Exact browser User-Agent used to obtain cf_clearance cookies",
+          value: DIRECT_UA,
+          dialogTitle: "AnimePahe / Kwik User-Agent",
+          dialogMessage: "Paste the exact User-Agent from your browser:",
+          text: DIRECT_UA,
+        },
+      },
+    ],
+    _getBase(ctx) {
+      const val = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_animepahe_base_url", this.baseUrl) : this.baseUrl
+      )
+        .toString()
+        .trim()
+        .replace(/\/+$/, "");
+      return val || this.baseUrl;
+    },
+    _getUa(ctx) {
+      const val = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_animepahe_ua", DIRECT_UA) : DIRECT_UA
+      )
+        .toString()
+        .trim();
+      return val || DIRECT_UA;
+    },
+    _paheHeaders(ctx, referer) {
+      const base = this._getBase(ctx);
+      const cookie = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_animepahe_cookie", "") : ""
+      )
+        .toString()
+        .trim();
+      const headers = {
+        "User-Agent": this._getUa(ctx),
+        Accept: "application/json, text/html, */*",
+        Referer: referer || `${base}/`,
+      };
+      if (cookie) headers.Cookie = cookie;
+      return headers;
+    },
+    _kwikHeaders(ctx, referer) {
+      const base = this._getBase(ctx);
+      const cookie = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_kwik_cookie", "") : ""
+      )
+        .toString()
+        .trim();
+      const headers = {
+        "User-Agent": this._getUa(ctx),
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Referer: referer || `${base}/`,
+      };
+      if (cookie) headers.Cookie = cookie;
+      return headers;
+    },
+    _unpackKwik(html) {
+      const raw = String(html || "");
+      const direct = raw.match(/https?:\/\/[^"'\s\\]+\.m3u8(?:\?[^"'\s\\]*)?/i);
+      if (direct) return direct[0];
+
+      const packRe =
+        /eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('((?:\\'|[^'])*)',\s*(\d+),\s*(\d+),\s*'((?:\\'|[^'])*)'\.split\('\|'\)/gi;
+      let m;
+      while ((m = packRe.exec(raw)) !== null) {
+        const payload = m[1].replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+        const radix = parseInt(m[2], 10);
+        const count = parseInt(m[3], 10);
+        const symtab = m[4].split("|");
+        const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        const encodeBase = (num) => {
+          if (num === 0) return "0";
+          let s = "";
+          let n = num;
+          while (n > 0) {
+            s = chars[n % radix] + s;
+            n = Math.floor(n / radix);
+          }
+          return s;
+        };
+        const dict = {};
+        for (let i = 0; i < count; i++) {
+          const key = encodeBase(i);
+          dict[key] = symtab[i] || key;
+        }
+        const unpacked = payload.replace(/\b[0-9a-zA-Z]+\b/g, (tok) =>
+          Object.prototype.hasOwnProperty.call(dict, tok) ? dict[tok] : tok
+        );
+        const m3u8 = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8(?:\?[^"'\s\\]*)?/i);
+        if (m3u8) return m3u8[0];
+      }
+      return "";
+    },
+    async getPopular(ctx, page) {
+      return this.getLatestUpdates(ctx, page);
+    },
+    async getLatestUpdates(ctx, page) {
+      const base = this._getBase(ctx);
+      const p = Math.max(1, Number(page) || 1);
+      const res = await ctx.client.get(
+        `${base}/api?m=airing&page=${p}`,
+        this._paheHeaders(ctx)
+      );
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`AnimePahe HTTP ${res.statusCode} (update AnimePahe Cookie / UA in Settings)`);
+      }
+      const data = JSON.parse(res.body);
+      const rows = Array.isArray(data && data.data) ? data.data : [];
+      const seen = new Set();
+      const list = [];
+      for (const item of rows) {
+        if (!item || !item.anime_session || seen.has(item.anime_session)) continue;
+        seen.add(item.anime_session);
+        list.push({
+          name: item.anime_title || "Untitled",
+          link: `${base}/anime/${item.anime_session}`,
+          imageUrl: item.snapshot || "",
+        });
+      }
+      return {
+        list,
+        hasNextPage: Number(data.current_page || 1) < Number(data.last_page || 1),
+      };
+    },
+    async search(ctx, query) {
+      const base = this._getBase(ctx);
+      const q = String(query || "").trim();
+      const res = await ctx.client.get(
+        `${base}/api?m=search&q=${encodeURIComponent(q)}`,
+        this._paheHeaders(ctx)
+      );
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`AnimePahe HTTP ${res.statusCode} (update AnimePahe Cookie / UA in Settings)`);
+      }
+      const data = JSON.parse(res.body);
+      const rows = Array.isArray(data && data.data) ? data.data : [];
+      return {
+        list: rows
+          .filter((item) => item && item.session)
+          .map((item) => ({
+            name: item.title || "Untitled",
+            link: `${base}/anime/${item.session}`,
+            imageUrl: item.poster || "",
+          })),
+        hasNextPage: false,
+      };
+    },
+    async getDetail(ctx, url) {
+      const base = this._getBase(ctx);
+      const sessMatch = String(url || "").match(/\/anime\/([^/?#]+)/i);
+      const animeSession = sessMatch ? sessMatch[1] : "";
+      if (!animeSession) {
+        return { name: "AnimePahe", chapters: [], _diag: `Invalid anime URL: ${url}` };
+      }
+
+      const pageRes = await ctx.client.get(`${base}/anime/${animeSession}`, this._paheHeaders(ctx));
+      if (pageRes && typeof pageRes.statusCode === "number" && pageRes.statusCode >= 400) {
+        throw new Error(`AnimePahe detail HTTP ${pageRes.statusCode}`);
+      }
+      const html = String(pageRes.body || "");
+      const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      const name = h1 ? stripHtmlTags(h1[1]) : `AnimePahe #${animeSession}`;
+      const syn = html.match(/<div\b[^>]*class=["'][^"']*anime-synopsis[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+      const description = syn ? stripHtmlTags(syn[1]) : "";
+      const poster = html.match(/<div\b[^>]*class=["'][^"']*anime-poster[^"']*["'][^>]*>[\s\S]*?<img\b[^>]*>/i);
+      const imageUrl = poster
+        ? getHtmlAttr(poster[0].match(/<img\b[^>]*>/i)[0], "data-src") ||
+          getHtmlAttr(poster[0].match(/<img\b[^>]*>/i)[0], "src")
+        : "";
+
+      const chapters = [];
+      let page = 1;
+      let lastPage = 1;
+      while (page <= lastPage && page <= 15) {
+        const epRes = await ctx.client.get(
+          `${base}/api?m=release&id=${encodeURIComponent(animeSession)}&sort=episode_desc&page=${page}`,
+          this._paheHeaders(ctx, `${base}/anime/${animeSession}`)
+        );
+        if (epRes && typeof epRes.statusCode === "number" && epRes.statusCode >= 400) {
+          throw new Error(`AnimePahe episodes HTTP ${epRes.statusCode}`);
+        }
+        const epData = JSON.parse(epRes.body);
+        lastPage = Number(epData.last_page) || 1;
+        const rows = Array.isArray(epData.data) ? epData.data : [];
+        for (const ep of rows) {
+          if (!ep || !ep.session) continue;
+          const epTitle = ep.title ? `Episode ${ep.episode} - ${ep.title}` : `Episode ${ep.episode}`;
+          chapters.push({
+            name: epTitle,
+            url: `${base}/play/${animeSession}/${ep.session}`,
+            dateUpload: ep.created_at ? `${Date.parse(ep.created_at) || ""}` : "",
+            scanlator: ep.audio ? `AnimePahe (${String(ep.audio).toUpperCase()})` : "AnimePahe",
+          });
+        }
+        page += 1;
+      }
+
+      return {
+        name,
+        imageUrl,
+        description,
+        chapters,
+        _diag: chapters.length === 0 ? `No episodes returned for session=${animeSession}` : "",
+      };
+    },
+    async getVideoList(ctx, url) {
+      const base = this._getBase(ctx);
+      const res = await ctx.client.get(url, this._paheHeaders(ctx));
+      if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+        throw new Error(`AnimePahe play HTTP ${res.statusCode}`);
+      }
+      const html = String(res.body || "");
+      const menuMatch = html.match(/<div\b[^>]*id=["']resolutionMenu["'][^>]*>([\s\S]*?)<\/div>/i);
+      const scanHtml = menuMatch ? menuMatch[1] : html;
+
+      const btnRe = /<button\b([^>]*)>/gi;
+      const buttons = [];
+      let m;
+      while ((m = btnRe.exec(scanHtml)) !== null) {
+        const attrs = m[1];
+        const dataSrc = getHtmlAttr(attrs, "data-src");
+        if (!dataSrc || !/^https?:\/\//i.test(dataSrc)) continue;
+        buttons.push({
+          src: dataSrc,
+          fansub: getHtmlAttr(attrs, "data-fansub") || "AnimePahe",
+          resolution: getHtmlAttr(attrs, "data-resolution") || "Auto",
+          audio: (getHtmlAttr(attrs, "data-audio") || "jpn").toUpperCase(),
+        });
+      }
+
+      const videos = [];
+      const ua = this._getUa(ctx);
+      const kwikCookie = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_kwik_cookie", "") : ""
+      )
+        .toString()
+        .trim();
+
+      for (const btn of buttons) {
+        try {
+          const kwikRes = await ctx.client.get(btn.src, this._kwikHeaders(ctx, url));
+          if (kwikRes && typeof kwikRes.statusCode === "number" && kwikRes.statusCode >= 400) {
+            console.log(`[AnimePahe] Kwik HTTP ${kwikRes.statusCode} for ${btn.src}`);
+            continue;
+          }
+          const m3u8Url = this._unpackKwik(kwikRes.body);
+          if (!m3u8Url) continue;
+          const streamHeaders = {
+            Referer: "https://kwik.cx/",
+            Origin: "https://kwik.cx",
+            "User-Agent": ua,
+          };
+          if (kwikCookie) streamHeaders.Cookie = kwikCookie;
+          videos.push({
+            url: m3u8Url,
+            originalUrl: m3u8Url,
+            quality: `${btn.fansub} · ${btn.resolution}p (${btn.audio})`,
+            headers: streamHeaders,
+          });
+        } catch (err) {
+          console.log(`[AnimePahe] Kwik extract failed for ${btn.src}: ${err}`);
+        }
+      }
+      return videos;
+    },
+  },
 ];

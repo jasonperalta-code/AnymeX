@@ -178,10 +178,11 @@ async function testAnimeBundle() {
   assert.strictEqual(meta.itemType, 1);
 
   const prefs = ext.getSourcePreferences();
-  assert.strictEqual(prefs.length, 7);
+  assert.strictEqual(prefs.length, 11);
   assert.ok(prefs[0].multiSelectListPreference);
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_reanime_api_url"));
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_anivexa_api_url"));
+  assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_kwik_cookie"));
 
   const popBoth = await ext.getPopular(1);
   assert.strictEqual(popBoth.list.length, 2);
@@ -713,6 +714,63 @@ async function testMangaDotSource() {
   console.log("PASS: MangaDot source (RSC + chapters + pages)");
 }
 
+async function testAnimePaheSource() {
+  const kwikPacked = `
+    <script>
+      eval(function(p,a,c,k,e,d){return p}('0 1=\\'2://3.4.5/6/7.8\\';',9,9,'const|source|https|vault-1|owocdn|top|stream|master|m3u8'.split('|'),0,{}))
+    </script>
+  `;
+  const mocks = {
+    "https://animepahe.pw/api?m=search&q=One%20Piece": JSON.stringify({
+      data: [{ title: "One Piece", session: "sess-op", poster: "https://i.animepahe.pw/posters/op.jpg" }],
+    }),
+    "https://animepahe.pw/anime/sess-op": `
+      <h1>One Piece</h1>
+      <div class="anime-synopsis">Pirate adventure</div>
+      <div class="anime-poster"><img data-src="https://i.animepahe.pw/posters/op.jpg" /></div>
+    `,
+    "https://animepahe.pw/api?m=release&id=sess-op&sort=episode_desc&page=1": JSON.stringify({
+      last_page: 1,
+      data: [{ episode: 1, session: "ep-1", title: "I'm Luffy!", audio: "jpn", created_at: "2026-01-01 00:00:00" }],
+    }),
+    "https://animepahe.pw/play/sess-op/ep-1": `
+      <div id="resolutionMenu">
+        <button data-src="https://kwik.cx/e/abc123" data-fansub="SubsPlease" data-resolution="1080" data-audio="jpn">1080p</button>
+      </div>
+    `,
+    "https://kwik.cx/e/abc123": kwikPacked,
+  };
+
+  const { ext } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_enabled_sources_v4: ["animepahe"],
+      anymex_ms_anime_animepahe_cookie: "cf_clearance=pahe_tok",
+      anymex_ms_anime_kwik_cookie: "cf_clearance=kwik_tok; kwik_session=sess; srv=s0",
+    }
+  );
+
+  const search = await ext.search("One Piece", 1, []);
+  assert.strictEqual(search.list.length, 1);
+  assert.strictEqual(search.list[0].name, "One Piece");
+
+  const detail = await ext.getDetail(search.list[0].link);
+  assert.strictEqual(detail.name, "One Piece");
+  assert.strictEqual(detail.chapters.length, 1);
+
+  const videos = await ext.getVideoList(detail.chapters[0].url);
+  assert.strictEqual(videos.length, 1);
+  assert.strictEqual(videos[0].url, "https://vault-1.owocdn.top/stream/master.m3u8");
+  assert.strictEqual(videos[0].quality, "SubsPlease · 1080p (JPN)");
+  assert.strictEqual(videos[0].headers.Referer, "https://kwik.cx/");
+  assert.strictEqual(
+    videos[0].headers.Cookie,
+    "cf_clearance=kwik_tok; kwik_session=sess; srv=s0"
+  );
+  console.log("PASS: AnimePahe + Kwik source (search + detail + packer + cookies)");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
@@ -720,6 +778,7 @@ async function testMangaDotSource() {
   await testAnivexaApiSource();
   await testAnivexaNestedProvidersAndReanimeFallback();
   await testFlixImageSegmentUnwrap();
+  await testAnimePaheSource();
   await testMangaBundleAndCustomJsonSource();
   await testMangaDotSource();
   await testNovelBundleAndFilterOverride();
