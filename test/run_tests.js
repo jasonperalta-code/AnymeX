@@ -1110,6 +1110,35 @@ async function testReanimeLocalProxyAndFallback() {
   const videosFallback = await ext.getVideoList(detail.chapters[0].url);
   assert.strictEqual(videosFallback.length, 1);
   assert.strictEqual(videosFallback[0].url, "https://www.animegg.org/play/555/1080.mp4");
+
+  // Search filters out 0-episode Not Yet Released placeholders (e.g. Kouhen) and returns matching Romaji title (Zenpen)
+  mocks[
+    "https://reanime.cz/api/v1/search?q=Jujutsu%20Kaisen%3A%20Shimetsu%20Kaiyuu%20-%20Zenpen&limit=20&offset=0"
+  ] = JSON.stringify({
+    results: [
+      {
+        anime_id: "jjk-zenpen",
+        title: {
+          english: "JUJUTSU KAISEN Season 3: The Culling Game Part 1",
+          romaji: "Jujutsu Kaisen: Shimetsu Kaiyuu - Zenpen",
+        },
+        status: "Finished",
+        subbed: 12,
+        dubbed: 12,
+      },
+      {
+        anime_id: "jjk-kouhen",
+        title: { english: null, romaji: "Jujutsu Kaisen: Shimetsu Kaiyuu - Kouhen" },
+        status: "Not Yet Released",
+        subbed: 0,
+        dubbed: 0,
+      },
+    ],
+  });
+  const jjkSearch = await ext.search("Jujutsu Kaisen: Shimetsu Kaiyuu - Zenpen", 1, []);
+  assert.strictEqual(jjkSearch.list.length, 1);
+  assert.strictEqual(jjkSearch.list[0].name, "Jujutsu Kaisen: Shimetsu Kaiyuu - Zenpen");
+  assert.ok(jjkSearch.list[0].link.includes("jjk-zenpen"));
   console.log("PASS: Re:ANIME local FlixCloud proxy + descending episodes + zero-config fallback");
 }
 

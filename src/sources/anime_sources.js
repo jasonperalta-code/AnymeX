@@ -561,9 +561,17 @@ const ANIME_SOURCES = [
       if (!key) return "";
       return /^https?:\/\//i.test(key) ? key : `${this.baseUrl}/image/poster/${key}.jpg`;
     },
-    _mapCard(item) {
+    _mapCard(item, query) {
+      const en = String(item.title_en || "").trim();
+      const romaji = String(item.title || "").trim();
+      let name = en || romaji || String(item.slug || "").trim();
+      if (query && en && romaji && en !== romaji) {
+        if (scoreTitleMatch(query, romaji) > scoreTitleMatch(query, en)) {
+          name = romaji;
+        }
+      }
       return {
-        name: String(item.title_en || item.title || item.slug || "").trim(),
+        name,
         link: `${this.baseUrl}/api/show/${encodeURIComponent(item.slug)}`,
         imageUrl: this._posterUrl(item.poster),
       };
@@ -619,8 +627,12 @@ const ANIME_SOURCES = [
           if (rows.length > 0) break;
         }
       }
+      const playable = rows.filter(
+        (r) => r && r.slug && !/not[\s_-]*yet[\s_-]*(?:aired|released)/i.test(String(r.status || ""))
+      );
+      const finalRows = playable.length > 0 ? playable : rows.filter((r) => r && r.slug);
       return {
-        list: rows.filter((r) => r && r.slug).map((r) => this._mapCard(r)),
+        list: finalRows.map((r) => this._mapCard(r, q)),
         hasNextPage: rows.length >= 15,
       };
     },
@@ -1291,9 +1303,30 @@ const ANIME_SOURCES = [
       };
     },
 
-    _mapCard(item) {
+    _hasPlayableEpisodes(item) {
+      if (!item || typeof item !== "object" || !item.anime_id) return false;
+      if (/not[\s_-]*yet[\s_-]*(?:released|aired)/i.test(String(item.status || ""))) return false;
+      const hasSub = typeof item.subbed === "number";
+      const hasDub = typeof item.dubbed === "number";
+      if (hasSub || hasDub) {
+        return (item.subbed || 0) > 0 || (item.dubbed || 0) > 0;
+      }
+      return true;
+    },
+
+    _mapCard(item, query) {
+      let name = pickReanimeTitle(item.title);
+      if (query && item.title && typeof item.title === "object") {
+        const en = String(item.title.english || "").trim();
+        const romaji = String(item.title.romaji || "").trim();
+        if (en && romaji && en !== romaji) {
+          if (scoreTitleMatch(query, romaji) > scoreTitleMatch(query, en)) {
+            name = romaji;
+          }
+        }
+      }
       return {
-        name: pickReanimeTitle(item.title),
+        name,
         link: `${this.baseUrl}/api/v1/anime/${encodeURIComponent(item.anime_id)}`,
         imageUrl: pickReanimeCover(item.cover_image),
       };
@@ -1305,8 +1338,9 @@ const ANIME_SOURCES = [
         const res = await ctx.client.get(`${this.baseUrl}/api/v1/home`, this._headers());
         const data = JSON.parse(res.body);
         const trending = Array.isArray(data.trending) ? data.trending : [];
+        const playable = trending.filter((item) => this._hasPlayableEpisodes(item));
         return {
-          list: trending.map((item) => this._mapCard(item)),
+          list: (playable.length > 0 ? playable : trending).map((item) => this._mapCard(item)),
           hasNextPage: true,
         };
       }
@@ -1318,8 +1352,9 @@ const ANIME_SOURCES = [
       );
       const data = JSON.parse(res.body);
       const results = Array.isArray(data.results) ? data.results : [];
+      const playable = results.filter((item) => this._hasPlayableEpisodes(item));
       return {
-        list: results.map((item) => this._mapCard(item)),
+        list: (playable.length > 0 ? playable : results).map((item) => this._mapCard(item)),
         hasNextPage: results.length === limit,
       };
     },
@@ -1331,8 +1366,9 @@ const ANIME_SOURCES = [
       const res = await ctx.client.get(`${this.baseUrl}/api/v1/home`, this._headers());
       const data = JSON.parse(res.body);
       const latest = Array.isArray(data.latest_aired) ? data.latest_aired : [];
+      const playable = latest.filter((item) => this._hasPlayableEpisodes(item));
       return {
-        list: latest.map((item) => this._mapCard(item)),
+        list: (playable.length > 0 ? playable : latest).map((item) => this._mapCard(item)),
         hasNextPage: false,
       };
     },
@@ -1340,15 +1376,17 @@ const ANIME_SOURCES = [
     async search(ctx, query, page) {
       const limit = 20;
       const offset = (Math.max(1, Number(page) || 1) - 1) * limit;
-      const q = encodeURIComponent(query || "");
+      const rawQ = String(query || "").trim();
+      const q = encodeURIComponent(rawQ);
       const res = await ctx.client.get(
         `${this.baseUrl}/api/v1/search?q=${q}&limit=${limit}&offset=${offset}`,
         this._headers()
       );
       const data = JSON.parse(res.body);
       const results = Array.isArray(data.results) ? data.results : [];
+      const playable = results.filter((item) => this._hasPlayableEpisodes(item));
       return {
-        list: results.map((item) => this._mapCard(item)),
+        list: playable.map((item) => this._mapCard(item, rawQ)),
         hasNextPage: results.length === limit,
       };
     },
