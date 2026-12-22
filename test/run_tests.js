@@ -901,6 +901,189 @@ async function testSubsPleaseAndHttpsQualityPipeline() {
   console.log("PASS: SubsPlease (HTTPS) + multi-quality HLS expansion & preferred quality sorting");
 }
 
+async function testReanimeLocalProxyAndFallback() {
+  const proxyMod = await import(
+    require("url").pathToFileURL(path.resolve(__dirname, "..", "server", "reanime-proxy.mjs")).href
+  );
+
+  // 1. Test manifest rewriting (SUB vs DUB default audio + resolution filtering + key/segment proxy)
+  const master = [
+    "#EXTM3U",
+    "#EXT-X-VERSION:3",
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="jpn",NAME="Native",DEFAULT=YES,AUTOSELECT=YES,URI="../vid/audio/native.m3u8"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="eng",NAME="English",DEFAULT=NO,AUTOSELECT=YES,URI="../vid/audio/english.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=5184,RESOLUTION=1920x1080,AUDIO="audio"',
+    "../vid/video.m3u8",
+    '#EXT-X-STREAM-INF:BANDWIDTH=1024,RESOLUTION=854x480,AUDIO="audio"',
+    "../vid/video-480p.m3u8",
+  ].join("\n");
+
+  const rewrittenDub1080 = proxyMod.rewriteFlixManifest(
+    master,
+    "https://fetch8.flixcloud.cc/_v8/abc/master.m3u8",
+    "http://127.0.0.1:8787",
+    "a2V5",
+    { audio: "dub", res: 1080 }
+  );
+  assert.ok(rewrittenDub1080.includes('NAME="English",DEFAULT=YES'));
+  assert.ok(rewrittenDub1080.includes('NAME="Native",DEFAULT=NO'));
+  assert.ok(rewrittenDub1080.includes("RESOLUTION=1920x1080"));
+  assert.ok(!rewrittenDub1080.includes("RESOLUTION=854x480"));
+  assert.ok(rewrittenDub1080.includes("http://127.0.0.1:8787/proxy/m3u8?"));
+
+  // 2. Test live proxy HTTP server routes (/proxy/m3u8, /proxy/seg, /proxy/raw) with mocked upstream
+  const rawKey = Buffer.from("proxy-test-key-32-bytes-padding!", "utf8");
+  const keyB64 = rawKey.toString("base64");
+  const mediaM3u8 = [
+    "#EXTM3U",
+    '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x01',
+    "#EXTINF:6.0,",
+    "https://cdn.flix.test/seg-0.png",
+  ].join("\n");
+  const encM3u8 = Buffer.alloc(Buffer.byteLength(mediaM3u8));
+  const mediaBuf = Buffer.from(mediaM3u8, "utf8");
+  for (let i = 0; i < mediaBuf.length; i++) encM3u8[i] = mediaBuf[i] ^ rawKey[i % rawKey.length];
+
+  const xorKey = Uint8Array.from([
+    157, 42, 241, 71, 179, 142, 92, 112, 166, 25, 228, 59, 216, 98, 15, 197,
+  ]);
+  const tsPayload = Buffer.from([0x47, 0x40, 0x11, 0x10, 0xaa, 0xbb, 0xcc, 0xdd]);
+  const obfTs = Buffer.from(tsPayload);
+  for (let i = 0; i < obfTs.length; i++) obfTs[i] ^= xorKey[i % xorKey.length];
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const wrappedPngSeg = Buffer.concat([pngHeader, obfTs]);
+
+  const mockUpstream = {
+    "https://fetch8.flixcloud.cc/_v8/vid/video.m3u8": {
+      body: Buffer.from(encM3u8.toString("base64"), "utf8"),
+      ct: "text/plain",
+    },
+    "https://fetch8.flixcloud.cc/_v8/vid/key.bin": {
+      body: Buffer.from("0123456789abcdef"),
+      ct: "application/octet-stream",
+    },
+    "https://cdn.flix.test/seg-0.png": {
+      body: wrappedPngSeg,
+      ct: "image/png",
+    },
+  };
+
+  const srv = proxyMod.createReanimeProxyServer({
+    fetchImpl: async (u) => {
+      const hit = mockUpstream[u];
+      if (!hit) return { ok: false, status: 404, headers: new Map(), arrayBuffer: async () => new ArrayBuffer(0) };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === "content-type" ? hit.ct : null) },
+        arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength),
+      };
+    },
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const port = srv.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const mRes = await fetch(
+      `${base}/proxy/m3u8?u=${encodeURIComponent("https://fetch8.flixcloud.cc/_v8/vid/video.m3u8")}&k=${encodeURIComponent(keyB64)}`
+    );
+    assert.strictEqual(mRes.status, 200);
+    const mTxt = await mRes.text();
+    assert.ok(mTxt.startsWith("#EXTM3U"));
+    assert.ok(mTxt.includes(`${base}/proxy/raw?u=${encodeURIComponent("https://fetch8.flixcloud.cc/_v8/vid/key.bin")}`));
+    assert.ok(mTxt.includes(`${base}/proxy/seg?u=${encodeURIComponent("https://cdn.flix.test/seg-0.png")}`));
+
+    const segRes = await fetch(
+      `${base}/proxy/seg?u=${encodeURIComponent("https://cdn.flix.test/seg-0.png")}`
+    );
+    assert.strictEqual(segRes.status, 200);
+    const segBuf = Buffer.from(await segRes.arrayBuffer());
+    assert.deepStrictEqual(segBuf, tsPayload);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+
+  // 3. Test Re:ANIME extension: descending episodes + local http://127.0.0.1:8787 proxy + zero-config fallback
+  const flixLink = "https://flixcloud.cc/e/frieren1?v=2";
+  const mocks = {
+    "https://reanime.cz/api/v1/anime/frieren-slug": JSON.stringify({
+      anime_id: "frieren-slug",
+      anilist_id: 154587,
+      mal_id: 52991,
+      title: { english: "Frieren" },
+      status: "FINISHED",
+    }),
+    "https://reanime.cz/api/v1/anime/frieren-slug/episodes?limit=200&offset=0": JSON.stringify({
+      totalPages: 1,
+      data: [
+        { episode_number: 1, title: "The Journey's End", subbed: true, dubbed: true },
+        { episode_number: 2, title: "It Didn't Have to Be Magic...", subbed: true, dubbed: true },
+      ],
+    }),
+    "https://reanime.cz/api/flix/154587/2?mal=52991&show=Frieren": JSON.stringify({
+      success: true,
+      servers: [
+        { serverName: "HD-2", dataLink: flixLink, dataType: "sub" },
+        { serverName: "HD-2", dataLink: flixLink, dataType: "dub" },
+      ],
+    }),
+    [`http://127.0.0.1:8787/stream/from-link?link=${encodeURIComponent(flixLink)}`]: JSON.stringify({
+      proxy: true,
+      url: "http://127.0.0.1:8787/proxy/m3u8?u=x&audio=sub",
+      streams: [
+        { url: "http://127.0.0.1:8787/proxy/m3u8?u=x&audio=sub&res=1080", quality: "1080p", resolution: 1080 },
+        { url: "http://127.0.0.1:8787/proxy/m3u8?u=x&audio=sub&res=480", quality: "480p", resolution: 480 },
+      ],
+      subtitles: [{ url: "http://127.0.0.1:8787/proxy/raw?u=sub.vtt", language: "English" }],
+    }),
+    [`http://127.0.0.1:8787/stream/from-link?link=${encodeURIComponent(flixLink)}&audio=dub`]: JSON.stringify({
+      proxy: true,
+      url: "http://127.0.0.1:8787/proxy/m3u8?u=x&audio=dub",
+      streams: [
+        { url: "http://127.0.0.1:8787/proxy/m3u8?u=x&audio=dub&res=1080", quality: "1080p", resolution: 1080 },
+      ],
+      subtitles: [],
+    }),
+    // Zero-config fallback mocks
+    "https://www.animegg.org/search/?q=Frieren": `<a href="/series/frieren">Frieren</a>`,
+    "https://www.animegg.org/series/frieren": `
+      <h1>Frieren</h1>
+      <li><a class="anm_det_pop" href="/frieren-episode-2"><strong>Frieren Episode 2</strong><i class="anititle">Episode 2</i><span class="btn-subbed">SUB</span></a></li>
+    `,
+    "https://www.animegg.org/frieren-episode-2": `<a data-toggle="tab" data-id="555" data-mirror="Animegg" data-version="subbed"></a>`,
+    "https://www.animegg.org/embed/555": `<script>var videoSources = [{file: "/play/555/1080.mp4", label: "1080p", isBk: false}];</script>`,
+  };
+
+  const { ext, prefStore } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_enabled_sources_v4: ["reanime"],
+      anymex_ms_anime_reanime_api_url: "http://127.0.0.1:8787",
+    }
+  );
+
+  const detail = await ext.getDetail("https://reanime.cz/api/v1/anime/frieren-slug#anymex_src=reanime");
+  assert.strictEqual(detail.chapters.length, 2);
+  // Descending order (Episode 2 before Episode 1) so AnymeX displays 1 -> 2 properly
+  assert.ok(detail.chapters[0].name.startsWith("Ep. 2:"));
+  assert.ok(detail.chapters[1].name.startsWith("Ep. 1:"));
+
+  const videosProxy = await ext.getVideoList(detail.chapters[0].url);
+  assert.strictEqual(videosProxy.length, 3);
+  assert.strictEqual(videosProxy[0].quality, "Re:ANIME HD-2 (SUB) - 1080p");
+  assert.strictEqual(videosProxy[0].subtitles[0].file, "http://127.0.0.1:8787/proxy/raw?u=sub.vtt");
+  assert.ok(videosProxy.some((v) => v.quality === "Re:ANIME HD-2 (DUB) - 1080p"));
+
+  // Zero-config fallback (blank resolver URL) resolves direct HTTPS instead of broken flixcloud HTML
+  prefStore["anymex_ms_anime_reanime_api_url"] = "";
+  const videosFallback = await ext.getVideoList(detail.chapters[0].url);
+  assert.strictEqual(videosFallback.length, 1);
+  assert.strictEqual(videosFallback[0].url, "https://www.animegg.org/play/555/1080.mp4");
+  console.log("PASS: Re:ANIME local FlixCloud proxy + descending episodes + zero-config fallback");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
@@ -910,6 +1093,7 @@ async function testSubsPleaseAndHttpsQualityPipeline() {
   await testFlixImageSegmentUnwrap();
   await testAnimePaheSource();
   await testSubsPleaseAndHttpsQualityPipeline();
+  await testReanimeLocalProxyAndFallback();
   await testMangaBundleAndCustomJsonSource();
   await testMangaDotSource();
   await testNovelBundleAndFilterOverride();

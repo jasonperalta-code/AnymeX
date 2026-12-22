@@ -842,13 +842,13 @@ const ANIME_SOURCES = [
       {
         key: "anymex_ms_anime_reanime_api_url",
         editTextPreference: {
-          title: "Re:ANIME Stream Resolver API URL",
+          title: "Re:ANIME FlixCloud Proxy / Resolver URL",
           summary:
-            "Optional self-hosted ReAnime.to-API URL (e.g. https://your-app.up.railway.app) to resolve flixcloud embeds to direct .m3u8 + subtitles",
+            "URL of your local FlixCloud decrypting proxy (run `npm run proxy` -> http://127.0.0.1:8787) or self-hosted ReAnime.to-API for native 1080p dual-audio HLS + subtitles. Leave blank for direct HTTPS fallback.",
           value: "",
-          dialogTitle: "Re:ANIME Resolver API URL",
+          dialogTitle: "Re:ANIME Proxy / Resolver URL",
           dialogMessage:
-            "Enter the base URL of your self-hosted ReAnime.to-API instance (without trailing slash).",
+            "Enter http://127.0.0.1:8787 (when running `npm run proxy` on this computer) or your self-hosted proxy/API URL without trailing slash.",
           text: "",
         },
       },
@@ -955,7 +955,16 @@ const ANIME_SOURCES = [
         pageNum += 1;
       }
 
-      const chapters = rawEpisodes.map((ep) => {
+      const showTitle = pickReanimeTitle(anime.title);
+      const sortedEpisodes = rawEpisodes
+        .slice()
+        .sort(
+          (a, b) =>
+            (Number(b.episode_number ?? b.number) || 0) -
+            (Number(a.episode_number ?? a.number) || 0)
+        );
+
+      const chapters = sortedEpisodes.map((ep) => {
         const epNum = ep.episode_number ?? ep.number ?? 1;
         const epTitle = ep.title ? `Ep. ${epNum}: ${ep.title}` : `Episode ${epNum}`;
         const params = [];
@@ -964,6 +973,7 @@ const ANIME_SOURCES = [
           params.push(`tmdb=${tmdbId}`);
           params.push(`season=${tmdbSeason}`);
         }
+        if (showTitle) params.push(`show=${encodeURIComponent(showTitle)}`);
         const qs = params.length ? `?${params.join("&")}` : "";
         const dateUpload = ep.aired ? `${Date.parse(ep.aired) || ""}` : "";
         const langTags = [ep.subbed ? "SUB" : "", ep.dubbed ? "DUB" : ""]
@@ -988,7 +998,7 @@ const ANIME_SOURCES = [
         .trim();
 
       return {
-        name: pickReanimeTitle(anime.title),
+        name: showTitle,
         imageUrl: pickReanimeCover(anime.cover_image),
         description: cleanDesc,
         author: studioNames,
@@ -1024,9 +1034,11 @@ const ANIME_SOURCES = [
         .trim()
         .replace(/\/+$/, "");
 
-      const flixMatch = String(url || "").match(/\/api\/flix\/(\d+)\/(\d+)/);
+      const flixMatch = String(url || "").match(/\/api\/flix\/(\d+)\/(\d+(?:\.\d+)?)/);
       const anilistId = flixMatch ? flixMatch[1] : "";
       const epNum = flixMatch ? flixMatch[2] : "";
+      const showMatch = String(url || "").match(/[?&]show=([^&#]+)/i);
+      const showName = showMatch ? decodeURIComponent(showMatch[1]) : "";
 
       const tryAnivexaWatch = async (baseUrl) => {
         if (!baseUrl || !anilistId || !epNum) return [];
@@ -1060,17 +1072,24 @@ const ANIME_SOURCES = [
         return collected;
       };
 
-      // 1. If a dedicated ReAnime.to-API resolver is configured, try /stream/from-link first
+      // 1. If a Re:ANIME FlixCloud proxy (server/reanime-proxy.mjs) or ReAnime.to-API resolver is configured
       if (resolverBase && servers.length > 0) {
         const videos = [];
+        const seenKeys = new Set();
         for (const s of servers) {
           if (!s || !s.dataLink) continue;
-          const audioType = (s.dataType || "sub").toUpperCase();
+          const audioLower = String(s.dataType || "sub").toLowerCase().includes("dub") ? "dub" : "sub";
+          const audioType = audioLower.toUpperCase();
+          const dedupeKey = `${s.dataLink}|${audioLower}`;
+          if (seenKeys.has(dedupeKey)) continue;
+          seenKeys.add(dedupeKey);
+
           const label = `${s.serverName || "Server"} (${audioType})`;
           try {
+            const audioParam = audioLower === "dub" ? "&audio=dub" : "";
             const resolveUrl = `${resolverBase}/stream/from-link?link=${encodeURIComponent(
               s.dataLink
-            )}`;
+            )}${audioParam}`;
             const streamRes = await ctx.client.get(resolveUrl, {
               Accept: "application/json",
             });
@@ -1078,15 +1097,39 @@ const ANIME_SOURCES = [
               throw new Error(`HTTP ${streamRes.statusCode}`);
             }
             const streamData = JSON.parse(streamRes.body);
+            const subtitles = Array.isArray(streamData && streamData.subtitles)
+              ? streamData.subtitles
+                  .filter((sub) => sub && sub.url)
+                  .map((sub) => ({
+                    file: sub.url,
+                    label: sub.language || sub.label || "Subtitle",
+                  }))
+              : [];
+
+            // Native FlixCloud decrypting proxy response (discrete per-resolution master playlists with audio)
+            if (streamData && streamData.proxy) {
+              const proxyStreams =
+                Array.isArray(streamData.streams) && streamData.streams.length > 0
+                  ? streamData.streams
+                  : streamData.url
+                  ? [{ url: streamData.url, quality: "Auto" }]
+                  : [];
+              for (const ps of proxyStreams) {
+                if (!ps || !ps.url) continue;
+                const qSuffix = ps.quality && ps.quality !== "Auto" ? ` - ${ps.quality}` : "";
+                videos.push({
+                  url: ps.url,
+                  originalUrl: ps.url,
+                  quality: `Re:ANIME ${label}${qSuffix}`,
+                  headers: {},
+                  subtitles,
+                  _skipHlsExpand: true,
+                });
+              }
+              continue;
+            }
+
             if (streamData && streamData.url) {
-              const subtitles = Array.isArray(streamData.subtitles)
-                ? streamData.subtitles
-                    .filter((sub) => sub && sub.url)
-                    .map((sub) => ({
-                      file: sub.url,
-                      label: sub.language || "Subtitle",
-                    }))
-                : [];
               let resolvedUrls = [streamData.url];
               const pKey =
                 streamData.playlistKey || streamData.playlist_key || streamData.key;
@@ -1098,9 +1141,11 @@ const ANIME_SOURCES = [
                     ctx.client
                   );
                   const isMaster = /#EXT-X-STREAM-INF/i.test(m3u8Text);
-                  const manifestUrls = isMaster
-                    ? getManifestUrls(m3u8Text, streamData.url)
-                    : [];
+                  const hasSeparateAudio = /#EXT-X-MEDIA:[^\r\n]*TYPE=AUDIO/i.test(m3u8Text);
+                  const manifestUrls =
+                    isMaster && !hasSeparateAudio
+                      ? getManifestUrls(m3u8Text, streamData.url)
+                      : [];
                   if (manifestUrls.length > 0) {
                     resolvedUrls = manifestUrls;
                   }
@@ -1143,19 +1188,45 @@ const ANIME_SOURCES = [
         if (vids.length > 0) return vids;
       }
 
-      return servers
-        .filter((s) => s && s.dataLink)
-        .map((s) => {
-          const audioType = (s.dataType || "sub").toUpperCase();
-          return {
-            url: s.dataLink,
-            originalUrl: s.dataLink,
-            quality: `${s.serverName || "Server"} (${audioType})`,
-            headers: {
-              Referer: `${this.baseUrl}/`,
-            },
-          };
-        });
+      // 3. Zero-config HTTPS fallback when no FlixCloud proxy is configured:
+      //    Avoid returning unplayable flixcloud.cc HTML embeds; resolve via direct HTTPS providers.
+      const targetEpNum = parseFloat(epNum);
+      if (showName && !Number.isNaN(targetEpNum)) {
+        const videos = [];
+        const httpsProviderIds = ["animegg", "animeheaven"];
+        for (const pid of httpsProviderIds) {
+          const provider = ANIME_SOURCES.find((s) => s.id === pid);
+          if (!provider || !provider.search || !provider.getDetail || !provider.getVideoList) continue;
+          try {
+            const searchRes = await provider.search(ctx, showName, 1);
+            const firstMatch =
+              searchRes && Array.isArray(searchRes.list) ? searchRes.list[0] : null;
+            if (!firstMatch || !firstMatch.link) continue;
+            const detail = await provider.getDetail(ctx, firstMatch.link);
+            const chapters = detail && Array.isArray(detail.chapters) ? detail.chapters : [];
+            const epChapter = chapters.find((ch) => {
+              const m = String(ch.name || "").match(/(?:episode|ep\.?)\s*(\d+(?:\.\d+)?)/i);
+              return m && parseFloat(m[1]) === targetEpNum;
+            });
+            if (!epChapter || !epChapter.url) continue;
+            const providerVideos = await provider.getVideoList(ctx, epChapter.url);
+            for (const v of providerVideos || []) {
+              if (!v || !/^https:\/\//i.test(String(v.url || ""))) continue;
+              videos.push({
+                ...v,
+                quality: `Re:ANIME Fallback (${provider.name}) · ${v.quality || "Direct"}`,
+              });
+            }
+          } catch (_err) {
+            // Try next direct HTTPS provider
+          }
+        }
+        if (videos.length > 0) return videos;
+      }
+
+      throw new Error(
+        "Re:ANIME FlixCloud streams require the local decrypting proxy (`npm run proxy` -> set Re:ANIME Proxy URL to http://127.0.0.1:8787 in Settings)."
+      );
     },
   },
   {

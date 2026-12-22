@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.4.7",
+  "version": "0.4.8",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -118,12 +118,15 @@ function resolveUrl(baseUrl, href) {
 }
 
 /**
- * Strictly enforces HTTPS-only video URLs and rejects all P2P, magnet,
- * BitTorrent (.torrent), IRC/XDCC, or insecure non-HTTPS stream links.
+ * Strictly enforces HTTPS-only video URLs (plus local loopback proxy URLs like
+ * http://127.0.0.1:8787 for local HLS decryption) and rejects all remote HTTP,
+ * P2P, magnet, BitTorrent (.torrent), and IRC/XDCC stream links.
  */
 function isHttpsStreamUrl(rawUrl) {
   const u = String(rawUrl || "").trim();
-  if (!/^https:\/\//i.test(u)) return false;
+  const isHttps = /^https:\/\//i.test(u);
+  const isLocalProxy = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(u);
+  if (!isHttps && !isLocalProxy) return false;
   if (/^(magnet|torrent|irc|xdcc|udp|ws|wss):/i.test(u)) return false;
   if (/\.torrent(?:[?#].*)?$/i.test(u)) return false;
   return true;
@@ -147,10 +150,13 @@ function extractResolution(text) {
  * Parses an HLS master playlist (#EXT-X-STREAM-INF) into discrete HTTPS
  * quality variants (1080p, 720p, 480p, 360p, etc.), mirroring SubsPlease's
  * explicit per-resolution source selection without P2P or magnets.
+ * Skips splitting when separate audio tracks (#EXT-X-MEDIA:TYPE=AUDIO) exist,
+ * because playing a bare video variant would lose audio.
  */
 function parseHlsMasterVariants(m3u8Text, masterUrl) {
   const text = String(m3u8Text || "");
   if (!text.includes("#EXT-X-STREAM-INF")) return [];
+  if (/#EXT-X-MEDIA:[^\r\n]*TYPE=AUDIO/i.test(text)) return [];
 
   const lines = text.split(/\r?\n/);
   const variants = [];
@@ -171,7 +177,7 @@ function parseHlsMasterVariants(m3u8Text, masterUrl) {
       } else if (line.startsWith("//")) {
         resolved = `https:${line}`;
       } else if (line.startsWith("/")) {
-        const originMatch = String(masterUrl || "").match(/^(https:\/\/[^/]+)/i);
+        const originMatch = String(masterUrl || "").match(/^(https?:\/\/[^/]+)/i);
         resolved = originMatch ? `${originMatch[1]}${line}` : resolveUrl(masterUrl, line);
       } else {
         const baseDir = String(masterUrl || "").replace(/[?#].*$/, "").replace(/\/[^/]*$/, "");
@@ -215,7 +221,8 @@ async function normalizeAndSortHttpsVideos(ctx, videos, preferredQuality) {
 
   for (const v of httpsOnly) {
     const baseQuality = String(v.quality || "HTTPS").trim();
-    const isHls = /\.m3u8(?:[?#]|$)/i.test(v.url);
+    const skipExpand = Boolean(v._skipHlsExpand) || /\/proxy\/m3u8\b/i.test(v.url);
+    const isHls = !skipExpand && /\.m3u8(?:[?#]|$)/i.test(v.url);
     let variantsAdded = 0;
 
     if (isHls && ctx && ctx.client && typeof ctx.client.get === "function") {
@@ -274,7 +281,7 @@ async function normalizeAndSortHttpsVideos(ctx, videos, preferredQuality) {
     return (b._res || 0) - (a._res || 0);
   });
 
-  return expanded.map(({ _res, _isAuto, ...clean }) => clean);
+  return expanded.map(({ _res, _isAuto, _skipHlsExpand, ...clean }) => clean);
 }
 
 /**

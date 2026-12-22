@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node scripts/build.js",
     "test": "node test/run_tests.js",
+    "proxy": "node server/reanime-proxy.mjs",
     "test:live": "node test/test_reanime_live.js && node test/test_mangadex_live.js"
   }
 }
