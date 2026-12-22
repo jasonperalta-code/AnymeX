@@ -186,7 +186,7 @@ async function testAnimeBundle() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v4: ["anime_html_template", "anime_json_template"],
+      anymex_ms_anime_enabled_sources_v5: ["anime_html_template", "anime_json_template"],
     }
   );
   assert.strictEqual(meta.itemType, 1);
@@ -207,7 +207,7 @@ async function testAnimeBundle() {
   assert.strictEqual(popAll.list[2].name, "Star Blade");
 
   // 2. User disables AnimeHeaven via preferences -> only AnimeGG is scraped
-  prefStore["anymex_ms_anime_enabled_sources_v4"] = ["animegg"];
+  prefStore["anymex_ms_anime_enabled_sources_v5"] = ["animegg"];
   const popOne = await ext.getPopular(1);
   assert.strictEqual(popOne.list.length, 1);
   assert.strictEqual(popOne.list[0].name, "Star Blade");
@@ -274,7 +274,7 @@ async function testMangaBundleAndCustomJsonSource() {
     mocks,
     {
       anymex_ms_manga_custom_sources: JSON.stringify(customSources),
-      anymex_ms_manga_enabled_sources_v4: ["my_custom_manga"],
+      anymex_ms_manga_enabled_sources_v5: ["my_custom_manga"],
     }
   );
   assert.strictEqual(meta.itemType, 0);
@@ -463,7 +463,7 @@ async function testAnivexaApiSource() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v4: ["anivexa"],
+      anymex_ms_anime_enabled_sources_v5: ["anivexa"],
       anymex_ms_anime_anivexa_api_url: anivexaBase,
       anymex_ms_anime_anivexa_providers: "anihq, reanime",
     }
@@ -548,7 +548,7 @@ async function testAnivexaNestedProvidersAndReanimeFallback() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v4: ["anivexa"],
+      anymex_ms_anime_enabled_sources_v5: ["anivexa"],
       anymex_ms_anime_anivexa_api_url: anivexaBase,
       anymex_ms_anime_anivexa_providers: "reanime",
     }
@@ -707,7 +707,7 @@ async function testMangaDotSource() {
     "javascript/manga/src/en/multisource_manga.js",
     mocks,
     {
-      anymex_ms_manga_enabled_sources_v4: ["mangadot"],
+      anymex_ms_manga_enabled_sources_v5: ["mangadot"],
     }
   );
 
@@ -762,7 +762,7 @@ async function testAnimePaheSource() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v4: ["animepahe"],
+      anymex_ms_anime_enabled_sources_v5: ["animepahe"],
       anymex_ms_anime_animepahe_cookie: "cf_clearance=pahe_tok",
       anymex_ms_anime_kwik_cookie: "cf_clearance=kwik_tok; kwik_session=sess; srv=s0",
     }
@@ -785,7 +785,21 @@ async function testAnimePaheSource() {
     videos[0].headers.Cookie,
     "cf_clearance=kwik_tok; kwik_session=sess; srv=s0"
   );
-  console.log("PASS: AnimePahe + Kwik source (search + detail + packer + cookies)");
+
+  // Without AnimePahe Cookie, fails immediately without making a network request (prevents Cloudflare loop)
+  const { ext: noCookieExt } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    {},
+    { anymex_ms_anime_enabled_sources_v5: ["animepahe"] }
+  );
+  let threwGuard = false;
+  try {
+    await noCookieExt.getPopular(1);
+  } catch (err) {
+    threwGuard = /Cloudflare verification loop/i.test(String(err.message));
+  }
+  assert.strictEqual(threwGuard, true);
+  console.log("PASS: AnimePahe + Kwik source (search + detail + packer + cookies + CF-loop guard)");
 }
 
 async function testSubsPleaseAndHttpsQualityPipeline() {
@@ -875,7 +889,7 @@ async function testSubsPleaseAndHttpsQualityPipeline() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v4: ["subsplease"],
+      anymex_ms_anime_enabled_sources_v5: ["subsplease"],
       anymex_ms_anime_subsplease_resolver_url: "https://bridge.example",
       anymex_ms_anime_preferred_quality: "720",
     }
@@ -1074,7 +1088,7 @@ async function testReanimeLocalProxyAndFallback() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v4: ["reanime"],
+      anymex_ms_anime_enabled_sources_v5: ["reanime"],
       anymex_ms_anime_reanime_api_url: "http://127.0.0.1:8787",
     }
   );
@@ -1153,7 +1167,7 @@ async function testKickAssAnimeAndIosNativeFallback() {
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
     {
-      anymex_ms_anime_enabled_sources_v4: ["kaa"],
+      anymex_ms_anime_enabled_sources_v5: ["kaa"],
     }
   );
 

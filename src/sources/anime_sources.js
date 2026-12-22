@@ -1437,17 +1437,6 @@ const ANIME_SOURCES = [
     },
 
     async getVideoList(ctx, url) {
-      let servers = [];
-      try {
-        const res = await ctx.client.get(url, this._headers());
-        if (!res.statusCode || res.statusCode < 400) {
-          const data = JSON.parse(res.body);
-          servers = Array.isArray(data.servers) ? data.servers : [];
-        }
-      } catch (err) {
-        console.log(`[Re:ANIME] /api/flix lookup failed: ${err}`);
-      }
-
       const resolverBase = (
         ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_reanime_api_url", "") : ""
       )
@@ -1461,6 +1450,19 @@ const ANIME_SOURCES = [
         .toString()
         .trim()
         .replace(/\/+$/, "");
+
+      let servers = [];
+      if (resolverBase || anivexaBase) {
+        try {
+          const res = await ctx.client.get(url, this._headers());
+          if (!res.statusCode || res.statusCode < 400) {
+            const data = JSON.parse(res.body);
+            servers = Array.isArray(data.servers) ? data.servers : [];
+          }
+        } catch (err) {
+          console.log(`[Re:ANIME] /api/flix lookup failed: ${err}`);
+        }
+      }
 
       const flixMatch = String(url || "").match(/\/api\/flix\/(\d+)\/(\d+(?:\.\d+)?)/);
       const anilistId = flixMatch ? flixMatch[1] : "";
@@ -1943,10 +1945,24 @@ const ANIME_SOURCES = [
       }
       return "";
     },
+    _requireCookie(ctx) {
+      const cookie = (
+        ctx.safePrefGet ? ctx.safePrefGet("anymex_ms_anime_animepahe_cookie", "") : ""
+      )
+        .toString()
+        .trim();
+      if (!cookie) {
+        throw new Error(
+          "AnimePahe skipped (no AnimePahe Cookie in Settings — disabled to prevent Cloudflare verification loop)"
+        );
+      }
+      return cookie;
+    },
     async getPopular(ctx, page) {
       return this.getLatestUpdates(ctx, page);
     },
     async getLatestUpdates(ctx, page) {
+      this._requireCookie(ctx);
       const base = this._getBase(ctx);
       const p = Math.max(1, Number(page) || 1);
       const res = await ctx.client.get(
@@ -1975,6 +1991,7 @@ const ANIME_SOURCES = [
       };
     },
     async search(ctx, query) {
+      this._requireCookie(ctx);
       const base = this._getBase(ctx);
       const q = String(query || "").trim();
       const res = await ctx.client.get(
@@ -1998,6 +2015,7 @@ const ANIME_SOURCES = [
       };
     },
     async getDetail(ctx, url) {
+      this._requireCookie(ctx);
       const base = this._getBase(ctx);
       const sessMatch = String(url || "").match(/\/anime\/([^/?#]+)/i);
       const animeSession = sessMatch ? sessMatch[1] : "";
@@ -2056,6 +2074,7 @@ const ANIME_SOURCES = [
       };
     },
     async getVideoList(ctx, url) {
+      this._requireCookie(ctx);
       const base = this._getBase(ctx);
       const res = await ctx.client.get(url, this._paheHeaders(ctx));
       if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
