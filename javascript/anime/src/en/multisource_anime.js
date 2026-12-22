@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.4.6",
+  "version": "0.4.7",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -1392,30 +1392,43 @@ const ANIME_SOURCES = [
       const vidMatch = html.match(/<video\b[^>]*\bid=["']vid["'][^>]*>[\s\S]*?<\/video>/i);
       const scanHtml = vidMatch ? vidMatch[0] : html;
 
-      const rawUrls = [];
+      const rawItems = [];
       const seen = new Set();
       const srcRe = /<source\b([^>]*)>/gi;
       let m;
       while ((m = srcRe.exec(scanHtml)) !== null) {
-        let src = getHtmlAttr(m[1], "src").trim();
+        const attrs = m[1];
+        let src = getHtmlAttr(attrs, "src").trim();
         if (src.startsWith("//")) src = `https:${src}`;
         if (!/^https?:\/\//i.test(src)) continue;
         if (/[?&](?:bot|error\d*)(?:$|&)/i.test(src)) continue;
         if (seen.has(src)) continue;
         seen.add(src);
-        rawUrls.push(src);
+        const rawRes =
+          getHtmlAttr(attrs, "size") ||
+          getHtmlAttr(attrs, "label") ||
+          getHtmlAttr(attrs, "data-res") ||
+          "";
+        const resMatch = `${rawRes} ${src}`.match(/\b(2160|1440|1080|720|540|480|360)p?\b/i);
+        rawItems.push({ url: src, res: resMatch ? `${resMatch[1]}p` : "" });
       }
 
-      return rawUrls.map((streamUrl, i) => ({
-        url: streamUrl,
-        originalUrl: streamUrl,
-        quality: rawUrls.length === 1 ? "AnimeHeaven (1080p MP4)" : `AnimeHeaven Server ${i + 1} (MP4)`,
-        headers: {
-          Referer: `${this.baseUrl}/`,
-          Origin: this.baseUrl,
-          "User-Agent": DIRECT_UA,
-        },
-      }));
+      return rawItems.map((item, i) => {
+        const resTag = item.res ? `${item.res} MP4` : "Direct MP4";
+        return {
+          url: item.url,
+          originalUrl: item.url,
+          quality:
+            rawItems.length === 1
+              ? `AnimeHeaven (${resTag})`
+              : `AnimeHeaven Server ${i + 1} (${resTag})`,
+          headers: {
+            Referer: `${this.baseUrl}/`,
+            Origin: this.baseUrl,
+            "User-Agent": DIRECT_UA,
+          },
+        };
+      });
     },
   },
   {
@@ -1622,17 +1635,22 @@ const ANIME_SOURCES = [
             .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, '$1"$2":')
             .replace(/:\s*'([^']*)'/g, ': "$1"');
           const parsed = JSON.parse(asJson);
-          // Highest quality first
-          parsed.sort((a, b) => parseInt(b.label || "0", 10) - parseInt(a.label || "0", 10));
+          // Highest quality first, primary before backup mirrors
+          parsed.sort(
+            (a, b) =>
+              parseInt(b.label || "0", 10) - parseInt(a.label || "0", 10) ||
+              (a.isBk ? 1 : 0) - (b.isBk ? 1 : 0)
+          );
           for (const s of parsed) {
             if (!s || !s.file) continue;
             const fileUrl = s.file.startsWith("http")
               ? s.file
               : `${this.baseUrl}${s.file.startsWith("/") ? "" : "/"}${s.file}`;
+            const bkSuffix = s.isBk ? " [Backup]" : "";
             videos.push({
               url: fileUrl,
               originalUrl: fileUrl,
-              quality: `${tab.server} ${s.label || "Auto"} (${tab.audio})`,
+              quality: `${tab.server} ${s.label || "Auto"} (${tab.audio})${bkSuffix}`,
               headers: {
                 Referer: `${this.baseUrl}/`,
                 "User-Agent": DIRECT_UA,
