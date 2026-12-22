@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.4.12",
+  "version": "0.4.13",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -1388,7 +1388,7 @@ function extractChapterEpNum(chapterName) {
  *   2. AnimeGG (direct 1080p/720p/480p MP4)
  *   3. AnimeHeaven (direct MP4)
  */
-async function resolveDirectHttpsFallback(ctx, showName, epNum, labelPrefix) {
+async function resolveDirectHttpsFallback(ctx, showName, epNum, labelPrefix, excludeIds) {
   const targetEpNum = parseFloat(String(epNum || "").trim());
   const cleanShow = String(showName || "")
     .replace(/[\u2018\u2019]/g, "'")
@@ -1397,7 +1397,8 @@ async function resolveDirectHttpsFallback(ctx, showName, epNum, labelPrefix) {
 
   const queries = buildTitleQueryVariants(cleanShow);
   const lowerShow = cleanShow.toLowerCase();
-  const providerIds = ["kaa", "animegg", "animeheaven"];
+  const excluded = new Set(Array.isArray(excludeIds) ? excludeIds : []);
+  const providerIds = ["kaa", "animegg", "animeheaven"].filter((id) => !excluded.has(id));
 
   const results = await Promise.all(
     providerIds.map(async (pid) => {
@@ -1674,26 +1675,80 @@ const ANIME_SOURCES = [
         })),
       };
     },
-    _extractPlayerSubtitles(html) {
+    _normalizeKaaUrl(raw) {
+      let u = String(raw || "").trim();
+      if (!u) return "";
+      u = u.replace(/^(https?:)\/{3,}/i, "$1//");
+      if (u.startsWith("//")) u = `https:${u}`;
+      return u;
+    },
+    _extractPlayerData(html) {
+      const raw = String(html || "");
+      let manifestUrl = "";
       const subs = [];
-      const seen = new Set();
-      const re =
-        /&quot;name&quot;:\[0,&quot;([^&]+)&quot;\],&quot;src&quot;:\[0,&quot;(https:\/\/[^&]+\.(?:vtt|ass|srt))&quot;\]/gi;
-      let m;
-      while ((m = re.exec(String(html || ""))) !== null) {
-        const label = m[1].trim();
-        const file = m[2].trim();
-        if (!file || seen.has(file)) continue;
-        seen.add(file);
-        subs.push({ file, label });
+      const seenSubs = new Set();
+
+      const addSub = (file, label) => {
+        const cleanUrl = this._normalizeKaaUrl(file);
+        if (!cleanUrl || !/^https:\/\//i.test(cleanUrl) || seenSubs.has(cleanUrl)) return;
+        seenSubs.add(cleanUrl);
+        subs.push({ file: cleanUrl, label: String(label || "Subtitle").trim() });
+      };
+
+      // 1. Parse Astro props="..." JSON (handles CatStream //bl.krussdomi.com/playlist/... and VidStreaming)
+      const propsMatch = raw.match(/\bprops="([^"]+)"/i);
+      if (propsMatch) {
+        try {
+          const decoded = propsMatch[1]
+            .replace(/&quot;/g, '"')
+            .replace(/&amp;/g, "&")
+            .replace(/&#39;|&#039;/g, "'")
+            .replace(/&lt;/g, "<")
+            .replace(/&gt;/g, ">");
+          const props = JSON.parse(decoded);
+          if (props && Array.isArray(props.manifest) && typeof props.manifest[1] === "string") {
+            manifestUrl = this._normalizeKaaUrl(props.manifest[1]);
+          }
+          const subTuple = props && Array.isArray(props.subtitles) ? props.subtitles[1] : null;
+          if (Array.isArray(subTuple)) {
+            for (const item of subTuple) {
+              const obj = Array.isArray(item) ? item[1] : item;
+              if (!obj || typeof obj !== "object") continue;
+              const srcVal = Array.isArray(obj.src) ? obj.src[1] : obj.src;
+              const nameVal = Array.isArray(obj.name) ? obj.name[1] : obj.name;
+              const langVal = Array.isArray(obj.language) ? obj.language[1] : obj.language;
+              if (srcVal) addSub(srcVal, nameVal || langVal || "Subtitle");
+            }
+          }
+        } catch (_err) {
+          // Fall back to regex extraction below
+        }
       }
+
+      // 2. Regex fallback for manifest and subtitles (handles simplified/partial HTML)
+      if (!manifestUrl) {
+        const mMatch = raw.match(
+          /(?:&quot;|")manifest(?:&quot;|"):\[0,(?:&quot;|")([^"&]+\.m3u8[^"&]*)(?:&quot;|")\]/i
+        );
+        if (mMatch) manifestUrl = this._normalizeKaaUrl(mMatch[1]);
+      }
+
+      if (subs.length === 0) {
+        const re =
+          /&quot;name&quot;:\[0,&quot;([^&]+)&quot;\][\s\S]{0,160}?&quot;src&quot;:\[0,&quot;((?:https?:\/+|\/\/)[^&]+\.(?:vtt|ass|srt))&quot;\]/gi;
+        let m;
+        while ((m = re.exec(raw)) !== null) {
+          addSub(m[2], m[1]);
+        }
+      }
+
       // Put English subtitles first
       subs.sort((a, b) => {
         const aEn = /^english$/i.test(a.label) ? 0 : /english/i.test(a.label) ? 1 : 2;
         const bEn = /^english$/i.test(b.label) ? 0 : /english/i.test(b.label) ? 1 : 2;
         return aEn - bEn;
       });
-      return subs;
+      return { manifestUrl, subtitles: subs };
     },
     async getVideoList(ctx, url) {
       const res = await ctx.client.get(url, this._headers());
@@ -1705,26 +1760,32 @@ const ANIME_SOURCES = [
         if (!s || !s.src) continue;
         if (/[?&]type=dash\b/i.test(s.src)) continue;
         const idMatch = String(s.src).match(/[?&]id=([^&]+)/);
-        if (!idMatch) continue;
+        const streamId = idMatch ? idMatch[1] : "";
 
-        const streamId = idMatch[1];
-        const masterUrl = `https://hls.krussdomi.com/manifest/${streamId}/master.m3u8`;
         const hlsHeaders = {
           Referer: "https://krussdomi.com/",
           Origin: "https://krussdomi.com",
           "User-Agent": DIRECT_UA,
         };
 
+        let masterUrl = "";
         let subtitles = [];
         try {
           const pRes = await ctx.client.get(s.src, {
             Referer: `${this.baseUrl}/`,
             "User-Agent": DIRECT_UA,
           });
-          subtitles = this._extractPlayerSubtitles(pRes.body);
+          const parsed = this._extractPlayerData(pRes.body);
+          masterUrl = parsed.manifestUrl;
+          subtitles = parsed.subtitles;
         } catch (_err) {
-          // Proceed even without external subtitles
+          // Fall back to default manifest URL below
         }
+
+        if (!masterUrl && streamId) {
+          masterUrl = `https://hls.krussdomi.com/manifest/${streamId}/master.m3u8`;
+        }
+        if (!masterUrl) continue;
 
         let maxRes = 0;
         try {
@@ -1749,6 +1810,17 @@ const ANIME_SOURCES = [
           headers: hlsHeaders,
           subtitles,
         });
+      }
+
+      if (videos.length === 0 && (data.title_en || data.title) && data.episode_number) {
+        const fallback = await resolveDirectHttpsFallback(
+          ctx,
+          data.title_en || data.title,
+          data.episode_number,
+          "KickAssAnime Fallback",
+          ["kaa"]
+        );
+        videos.push(...fallback);
       }
 
       return videos;

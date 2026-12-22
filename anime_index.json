@@ -10,7 +10,7 @@
     "itemType": 1,
     "isManga": false,
     "isNsfw": false,
-    "version": "0.4.12",
+    "version": "0.4.13",
     "dateFormat": "",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/en/multisource_anime.js",

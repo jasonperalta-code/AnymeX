@@ -1265,7 +1265,51 @@ async function testKickAssAnimeAndIosNativeFallback() {
   const nsMovieRes = await franchiseExt.search("Naruto: Shippuuden Movie 1", 1, []);
   assert.ok(nsMovieRes.list.length >= 1);
   assert.strictEqual(nsMovieRes.list[0].name, "Naruto: Shippuuden Movie 1");
-  console.log("PASS: KickAssAnime (1080p HLS + VTT subs) & iOS/iPadOS native Re:ANIME fallback");
+
+  // 5. Verify KAA CatStream (//bl.krussdomi.com/playlist/... + https:///subbl.krussdomi.com/...srt)
+  const catProps = JSON.stringify({
+    manifest: [0, "//bl.krussdomi.com/playlist/cat477/master.m3u8"],
+    subtitles: [
+      1,
+      [
+        [
+          0,
+          {
+            name: [0, "English"],
+            source: [0, "bilibili"],
+            src: [0, "https:///subbl.krussdomi.com/cat477/en.srt"],
+          },
+        ],
+      ],
+    ],
+  }).replace(/"/g, "&quot;");
+  const catMocks = {
+    "https://kaa.al/api/show/naruto-shippuden-43fe/episode/ep-477-0648af": JSON.stringify({
+      title: "Naruto: Shippuuden",
+      episode_number: 477,
+      servers: [
+        {
+          name: "CatStream",
+          src: "https://krussdomi.com/cat-player/player?id=base64token&type=hls&source=catstream",
+        },
+      ],
+    }),
+    "https://krussdomi.com/cat-player/player?id=base64token&type=hls&source=catstream": `<astro-island props="${catProps}"></astro-island>`,
+    "https://bl.krussdomi.com/playlist/cat477/master.m3u8": kaaMaster,
+  };
+  const { ext: catExt } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    catMocks,
+    { anymex_ms_anime_enabled_sources_v5: ["kaa"] }
+  );
+  const catVids = await catExt.getVideoList(
+    "https://kaa.al/api/show/naruto-shippuden-43fe/episode/ep-477-0648af#anymex_src=kaa"
+  );
+  assert.strictEqual(catVids.length, 1);
+  assert.strictEqual(catVids[0].url, "https://bl.krussdomi.com/playlist/cat477/master.m3u8");
+  assert.strictEqual(catVids[0].quality, "CatStream 1080p (HLS)");
+  assert.strictEqual(catVids[0].subtitles[0].file, "https://subbl.krussdomi.com/cat477/en.srt");
+  console.log("PASS: KickAssAnime (VidStreaming + CatStream 1080p HLS + subs) & iOS/iPadOS fallback");
 }
 
 (async () => {
