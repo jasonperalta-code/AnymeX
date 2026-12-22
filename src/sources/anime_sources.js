@@ -1694,16 +1694,131 @@ const ANIME_SOURCES = [
     async getLatestUpdates(ctx, page) {
       return this.getPopular(ctx, page);
     },
+    async _queryApi(ctx, q) {
+      const clean = String(q || "").trim();
+      if (!clean) return [];
+      try {
+        const res = await ctx.client.get(
+          `${this.baseUrl}/api/?f=search&tz=UTC&s=${encodeURIComponent(clean)}`,
+          this._headers()
+        );
+        return this._parseShowMap(res.body);
+      } catch (_err) {
+        return [];
+      }
+    },
+    _buildSearchVariants(query) {
+      const q = String(query || "").trim();
+      const variants = [];
+      const add = (s) => {
+        const v = String(s || "").replace(/\s+/g, " ").trim();
+        if (v && v.length >= 2 && !variants.includes(v)) variants.push(v);
+      };
+      add(q);
+      // Strip subtitle after ':' or ' - '
+      const beforeColon = q.split(/[:–—]| - /)[0];
+      add(beforeColon);
+      // Strip Season / Part / (TV) suffixes
+      const stripped = q
+        .replace(/\b(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|s\d+)\b/gi, "")
+        .replace(/\([^)]*\)/g, "");
+      add(stripped);
+      add(stripped.split(/[:–—]| - /)[0]);
+      // First 2 words fallback
+      const words = stripped.replace(/[^\w\s-]/g, " ").trim().split(/\s+/).filter(Boolean);
+      if (words.length >= 3) add(words.slice(0, 2).join(" "));
+      if (words.length >= 2 && words[0].length >= 4) add(words[0]);
+      return variants;
+    },
+    async _lookupAniListTitles(ctx, query) {
+      if (!ctx || !ctx.client || typeof ctx.client.post !== "function") return [];
+      try {
+        const res = await ctx.client.post(
+          "https://graphql.anilist.co",
+          {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          {
+            query:
+              "query ($s: String) { Page(perPage: 3) { media(search: $s, type: ANIME) { title { romaji english } } } }",
+            variables: { s: query },
+          }
+        );
+        const parsed = JSON.parse(res.body || "{}");
+        const media = (parsed && parsed.data && parsed.data.Page && parsed.data.Page.media) || [];
+        const titles = [];
+        for (const m of media) {
+          if (m && m.title) {
+            if (m.title.romaji) titles.push(m.title.romaji);
+            if (m.title.english) titles.push(m.title.english);
+          }
+        }
+        return titles;
+      } catch (_err) {
+        return [];
+      }
+    },
+    async _searchShowsIndex(ctx, candidates) {
+      try {
+        const res = await ctx.client.get(`${this.baseUrl}/shows/`, this._headers());
+        const html = String(res.body || "");
+        const needles = candidates
+          .map((c) => String(c || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim())
+          .filter((c) => c.length >= 3);
+        if (needles.length === 0) return [];
+        const linkRe = /<a\b[^>]*href=["']\/shows\/([^"'/]+)\/?["'][^>]*>([\s\S]*?)<\/a>/gi;
+        const seen = new Set();
+        const matches = [];
+        let m;
+        while ((m = linkRe.exec(html)) !== null) {
+          const slug = m[1];
+          const title = stripHtmlTags(m[2]);
+          if (!slug || !title || seen.has(slug)) continue;
+          const normTitle = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+          const normSlug = slug.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+          if (needles.some((n) => normTitle.includes(n) || normSlug.includes(n))) {
+            seen.add(slug);
+            matches.push({
+              name: title,
+              imageUrl: "",
+              link: `${this.baseUrl}/shows/${slug}/`,
+            });
+            if (matches.length >= 20) break;
+          }
+        }
+        return matches;
+      } catch (_err) {
+        return [];
+      }
+    },
     async search(ctx, query, page) {
       if (page > 1) return { list: [], hasNextPage: false };
       const q = String(query || "").trim();
       if (!q) return this.getPopular(ctx, page);
-      const res = await ctx.client.get(
-        `${this.baseUrl}/api/?f=search&tz=UTC&s=${encodeURIComponent(q)}`,
-        this._headers()
-      );
-      const list = this._parseShowMap(res.body);
-      return { list, hasNextPage: false };
+
+      const variants = this._buildSearchVariants(q);
+      for (const v of variants) {
+        const list = await this._queryApi(ctx, v);
+        if (list.length > 0) return { list, hasNextPage: false };
+      }
+
+      // Fallback: resolve English title -> Romaji title via AniList (SubsPlease uses Romaji)
+      const aliTitles = await this._lookupAniListTitles(ctx, q);
+      const aliVariants = [];
+      for (const t of aliTitles) {
+        for (const v of this._buildSearchVariants(t)) {
+          if (!variants.includes(v) && !aliVariants.includes(v)) aliVariants.push(v);
+        }
+      }
+      for (const v of aliVariants) {
+        const list = await this._queryApi(ctx, v);
+        if (list.length > 0) return { list, hasNextPage: false };
+      }
+
+      // Last-resort fallback: scan SubsPlease /shows/ directory index
+      const indexMatches = await this._searchShowsIndex(ctx, [...variants, ...aliVariants]);
+      return { list: indexMatches, hasNextPage: false };
     },
     async getDetail(ctx, url) {
       const cleanUrl = String(url || "").split("#")[0].split("?")[0];
@@ -1766,6 +1881,20 @@ const ANIME_SOURCES = [
     _extractBtih(magnet) {
       const m = String(magnet || "").match(/xt=urn:btih:([A-Za-z0-9]+)/i);
       return m ? m[1] : "";
+    },
+    _extractSeasonNumber(title) {
+      const s = String(title || "");
+      const m1 = s.match(/\bseason\s*(\d+)\b/i);
+      if (m1) return parseInt(m1[1], 10);
+      const m2 = s.match(/\b(\d+)(?:st|nd|rd|th)\s+season\b/i);
+      if (m2) return parseInt(m2[1], 10);
+      const m3 = s.match(/\bs(\d+)\b/i);
+      if (m3) return parseInt(m3[1], 10);
+      return 1;
+    },
+    _extractEpNumber(chapterName) {
+      const m = String(chapterName || "").match(/(?:episode|ep\.?)\s*(\d+(?:\.\d+)?)/i);
+      return m ? parseFloat(m[1]) : NaN;
     },
     async getVideoList(ctx, url) {
       const queryPart = String(url || "").split("?")[1] || "";
@@ -1849,22 +1978,81 @@ const ANIME_SOURCES = [
       // 2. Zero-config HTTPS-only resolution via built-in direct HTTPS providers (no P2P/magnet)
       const targetEpNum = parseFloat(epNum);
       if (showName && !Number.isNaN(targetEpNum)) {
+        const providerQueries = [];
+        const addQ = (q) => {
+          const v = String(q || "").replace(/\s+/g, " ").trim();
+          if (v && !providerQueries.includes(v)) providerQueries.push(v);
+        };
+        addQ(showName);
+        addQ(showName.replace(/\bS(\d+)\b/i, "Season $1"));
+        for (const v of this._buildSearchVariants(showName)) addQ(v);
+
         const httpsProviderIds = ["animegg", "animeheaven"];
         for (const pid of httpsProviderIds) {
           const provider = ANIME_SOURCES.find((s) => s.id === pid);
           if (!provider || !provider.search || !provider.getDetail || !provider.getVideoList) continue;
           try {
-            const searchRes = await provider.search(ctx, showName, 1);
-            const firstMatch = searchRes && Array.isArray(searchRes.list) ? searchRes.list[0] : null;
-            if (!firstMatch || !firstMatch.link) continue;
-            const detail = await provider.getDetail(ctx, firstMatch.link);
-            const chapters = detail && Array.isArray(detail.chapters) ? detail.chapters : [];
-            const epChapter = chapters.find((ch) => {
-              const m = String(ch.name || "").match(/(?:episode|ep\.?)\s*(\d+(?:\.\d+)?)/i);
-              return m && parseFloat(m[1]) === targetEpNum;
+            let candidates = [];
+            for (const q of providerQueries) {
+              const searchRes = await provider.search(ctx, q, 1);
+              if (searchRes && Array.isArray(searchRes.list) && searchRes.list.length > 0) {
+                candidates = searchRes.list;
+                break;
+              }
+            }
+            if (candidates.length === 0) continue;
+
+            // Filter out alternate-language dubs/OVAs unless explicitly in showName
+            const lowerShow = showName.toLowerCase();
+            const filtered = candidates.filter((c) => {
+              const n = String(c && c.name ? c.name : "").toLowerCase();
+              if (!n || !c.link) return false;
+              if (!lowerShow.includes("korean") && /\bkorean\s+dub\b/.test(n)) return false;
+              if (!lowerShow.includes("chinese") && /\bchinese\s+dub\b/.test(n)) return false;
+              if (!lowerShow.includes("movie") && /\bmovie\b/.test(n)) return false;
+              return true;
             });
-            if (!epChapter || !epChapter.url) continue;
-            const providerVideos = await provider.getVideoList(ctx, epChapter.url);
+            const ordered = (filtered.length > 0 ? filtered : candidates)
+              .slice(0, 4)
+              .map((c) => ({ ...c, _season: this._extractSeasonNumber(c.name) }))
+              .sort((a, b) => a._season - b._season);
+
+            // Fetch details for top candidates and match exact episode OR season-offset episode
+            const details = [];
+            let matchedChapter = null;
+            for (const cand of ordered) {
+              const det = await provider.getDetail(ctx, cand.link);
+              const chapters = det && Array.isArray(det.chapters) ? det.chapters : [];
+              const exact = chapters.find((ch) => this._extractEpNumber(ch.name) === targetEpNum);
+              if (exact && exact.url) {
+                matchedChapter = exact;
+                break;
+              }
+              details.push({ cand, chapters });
+            }
+
+            // Multi-season continuous numbering fallback (e.g. SubsPlease Ep 25 -> Season 2 Ep 13)
+            if (!matchedChapter && details.length > 1) {
+              let offset = 0;
+              for (const { chapters } of details) {
+                const epNums = chapters
+                  .map((ch) => this._extractEpNumber(ch.name))
+                  .filter((n) => !Number.isNaN(n) && Number.isInteger(n) && n > 0);
+                const maxEp = epNums.length > 0 ? Math.max(...epNums) : 0;
+                const localTarget = targetEpNum - offset;
+                if (localTarget > 0) {
+                  const found = chapters.find((ch) => this._extractEpNumber(ch.name) === localTarget);
+                  if (found && found.url) {
+                    matchedChapter = found;
+                    break;
+                  }
+                }
+                offset += maxEp;
+              }
+            }
+
+            if (!matchedChapter || !matchedChapter.url) continue;
+            const providerVideos = await provider.getVideoList(ctx, matchedChapter.url);
             for (const v of providerVideos || []) {
               if (!v || !/^https:\/\//i.test(String(v.url || ""))) continue;
               videos.push({
