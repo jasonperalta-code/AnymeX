@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.4.8",
+  "version": "0.4.9",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -118,15 +118,18 @@ function resolveUrl(baseUrl, href) {
 }
 
 /**
- * Strictly enforces HTTPS-only video URLs (plus local loopback proxy URLs like
- * http://127.0.0.1:8787 for local HLS decryption) and rejects all remote HTTP,
- * P2P, magnet, BitTorrent (.torrent), and IRC/XDCC stream links.
+ * Strictly enforces HTTPS-only video URLs (plus local loopback / private LAN /
+ * Tailscale / .local proxy URLs for optional iOS/iPadOS/desktop HLS proxies)
+ * and rejects all public HTTP, P2P, magnet, BitTorrent (.torrent), and IRC/XDCC links.
  */
 function isHttpsStreamUrl(rawUrl) {
   const u = String(rawUrl || "").trim();
   const isHttps = /^https:\/\//i.test(u);
-  const isLocalProxy = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(u);
-  if (!isHttps && !isLocalProxy) return false;
+  const isPrivateProxy =
+    /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(?::\d+)?\//i.test(
+      u
+    );
+  if (!isHttps && !isPrivateProxy) return false;
   if (/^(magnet|torrent|irc|xdcc|udp|ws|wss):/i.test(u)) return false;
   if (/\.torrent(?:[?#].*)?$/i.test(u)) return false;
   return true;
@@ -477,6 +480,17 @@ class MultiSourceProvider extends MProvider {
 
   getHeaders(url) {
     const u = String(url || "");
+    if (/krussdomi\.com/i.test(u)) {
+      return {
+        Referer: "https://krussdomi.com/",
+        Origin: "https://krussdomi.com",
+      };
+    }
+    if (/kaa\.al/i.test(u)) {
+      return {
+        Referer: "https://kaa.al/",
+      };
+    }
     if (/mangapill\.com|readdetectiveconan\.com/i.test(u)) {
       return {
         Referer: "https://mangapill.com/",
@@ -1196,7 +1210,435 @@ function getHtmlAttr(tag, name) {
   return m ? stripHtmlTags(m[1] !== undefined ? m[1] : m[2] || "") : "";
 }
 
+function extractSeasonMarker(title) {
+  const s = String(title || "").trim();
+  const m1 = s.match(/\bseason\s*(\d+)\b/i);
+  if (m1) return parseInt(m1[1], 10);
+  const m2 = s.match(/\b(\d+)(?:st|nd|rd|th)\s+season\b/i);
+  if (m2) return parseInt(m2[1], 10);
+  const m3 = s.match(/\bs(\d+)\b/i);
+  if (m3) return parseInt(m3[1], 10);
+  const romanMap = { II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8 };
+  const m4 = s.match(/(?:^|[\s:?!-])(VIII|VII|VI|IV|III|II|V)(?:$|[\s:?!-])/);
+  if (m4 && romanMap[m4[1]]) return romanMap[m4[1]];
+  return 1;
+}
+
+function buildTitleQueryVariants(title) {
+  const q = String(title || "")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .trim();
+  const variants = [];
+  const add = (s) => {
+    const v = String(s || "").replace(/\s+/g, " ").trim();
+    if (v && v.length >= 2 && !variants.includes(v)) variants.push(v);
+  };
+  add(q);
+  add(q.replace(/\bS(\d+)\b/i, "Season $1"));
+  add(q.split(/[:–—]| - /)[0]);
+  const stripped = q
+    .replace(/\b(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|s\d+)\b/gi, "")
+    .replace(/(?:^|[\s:?!-])(VIII|VII|VI|IV|III|II|V)(?:$|[\s:?!-])/g, " ")
+    .replace(/\([^)]*\)/g, "");
+  add(stripped);
+  add(stripped.split(/[:–—]| - /)[0]);
+  const words = stripped.replace(/[^\w\s-]/g, " ").trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 3) add(words.slice(0, 2).join(" "));
+  if (words.length >= 2 && words[0].length >= 4) add(words[0]);
+  return variants;
+}
+
+function scoreTitleMatch(queryTitle, candidateTitle) {
+  const norm = (s) =>
+    String(s || "")
+      .replace(/[\u2018\u2019]/g, "'")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const qNorm = norm(queryTitle);
+  const cNorm = norm(candidateTitle);
+  if (!qNorm || !cNorm) return 0;
+  if (qNorm === cNorm) return 100;
+
+  const qTokens = new Set(qNorm.split(" ").filter((t) => t.length >= 2));
+  const cTokens = new Set(cNorm.split(" ").filter((t) => t.length >= 2));
+  let overlap = 0;
+  for (const t of qTokens) {
+    if (cTokens.has(t)) overlap++;
+  }
+  const tokenScore = qTokens.size > 0 ? (overlap / qTokens.size) * 60 : 0;
+
+  const qSeason = extractSeasonMarker(queryTitle);
+  const cSeason = extractSeasonMarker(candidateTitle);
+  const seasonScore = qSeason === cSeason ? 25 : -15;
+
+  const qPart = (String(queryTitle).match(/\bpart\s*(\d+)\b/i) || [])[1] || "";
+  const cPart = (String(candidateTitle).match(/\bpart\s*(\d+)\b/i) || [])[1] || "";
+  const partScore = qPart && cPart ? (qPart === cPart ? 15 : -20) : 0;
+
+  return tokenScore + seasonScore + partScore;
+}
+
+function extractChapterEpNum(chapterName) {
+  const m = String(chapterName || "").match(/(?:episode|ep\.?)\s*(\d+(?:\.\d+)?)/i);
+  return m ? parseFloat(m[1]) : NaN;
+}
+
+/**
+ * Resolves playable HTTPS-only streams (native iOS/iPadOS/desktop compatible,
+ * zero local proxy required) in parallel across built-in direct HTTPS providers:
+ *   1. KickAssAnime (1080p/720p/360p standard HLS + multi-audio + English VTT subtitles)
+ *   2. AnimeGG (direct 1080p/720p/480p MP4)
+ *   3. AnimeHeaven (direct MP4)
+ */
+async function resolveDirectHttpsFallback(ctx, showName, epNum, labelPrefix) {
+  const targetEpNum = parseFloat(String(epNum || "").trim());
+  const cleanShow = String(showName || "")
+    .replace(/[\u2018\u2019]/g, "'")
+    .trim();
+  if (!cleanShow || Number.isNaN(targetEpNum)) return [];
+
+  const queries = buildTitleQueryVariants(cleanShow);
+  const lowerShow = cleanShow.toLowerCase();
+  const providerIds = ["kaa", "animegg", "animeheaven"];
+
+  const results = await Promise.all(
+    providerIds.map(async (pid) => {
+      const provider = ANIME_SOURCES.find((s) => s.id === pid);
+      if (!provider || !provider.search || !provider.getDetail || !provider.getVideoList) return [];
+      try {
+        let candidates = [];
+        for (const q of queries) {
+          const searchRes = await provider.search(ctx, q, 1);
+          if (searchRes && Array.isArray(searchRes.list) && searchRes.list.length > 0) {
+            candidates = searchRes.list;
+            break;
+          }
+        }
+        if (candidates.length === 0) return [];
+
+        const filtered = candidates.filter((c) => {
+          const n = String(c && c.name ? c.name : "").toLowerCase();
+          if (!n || !c.link) return false;
+          if (!lowerShow.includes("korean") && /\bkorean\s+dub\b/.test(n)) return false;
+          if (!lowerShow.includes("chinese") && /\bchinese\s+dub\b/.test(n)) return false;
+          if (!lowerShow.includes("movie") && /\bmovie\b/.test(n)) return false;
+          if (!lowerShow.includes("ova") && /\bova\b/.test(n)) return false;
+          return true;
+        });
+
+        const pool = filtered.length > 0 ? filtered : candidates;
+        const maxCands = targetEpNum > 13 ? 3 : 2;
+        const scored = pool
+          .map((c) => ({
+            ...c,
+            _score: scoreTitleMatch(cleanShow, c.name),
+            _season: extractSeasonMarker(c.name),
+          }))
+          .sort((a, b) => b._score - a._score)
+          .slice(0, maxCands);
+
+        let matchedChapter = null;
+        const details = [];
+
+        for (const cand of scored) {
+          const det = await provider.getDetail(ctx, cand.link);
+          const chapters = det && Array.isArray(det.chapters) ? det.chapters : [];
+          const exact = chapters.find((ch) => extractChapterEpNum(ch.name) === targetEpNum);
+          if (exact && exact.url) {
+            matchedChapter = exact;
+            break;
+          }
+          details.push({ cand, chapters });
+        }
+
+        // Multi-season continuous episode numbering fallback (e.g., Ep 25 -> Season 2 Ep 13)
+        if (!matchedChapter && details.length > 1) {
+          const bySeason = details.slice().sort((a, b) => a.cand._season - b.cand._season);
+          let offset = 0;
+          for (const { chapters } of bySeason) {
+            const epNums = chapters
+              .map((ch) => extractChapterEpNum(ch.name))
+              .filter((n) => !Number.isNaN(n) && Number.isInteger(n) && n > 0);
+            const maxEp = epNums.length > 0 ? Math.max(...epNums) : 0;
+            const localTarget = targetEpNum - offset;
+            if (localTarget > 0) {
+              const found = chapters.find((ch) => extractChapterEpNum(ch.name) === localTarget);
+              if (found && found.url) {
+                matchedChapter = found;
+                break;
+              }
+            }
+            offset += maxEp;
+          }
+        }
+
+        if (!matchedChapter || !matchedChapter.url) return [];
+        const providerVideos = await provider.getVideoList(ctx, matchedChapter.url);
+        const out = [];
+        for (const v of providerVideos || []) {
+          if (!v || !/^https:\/\//i.test(String(v.url || ""))) continue;
+          out.push({
+            ...v,
+            quality: `${labelPrefix} (${provider.name}) · ${v.quality || "Direct"}`,
+          });
+        }
+        return out;
+      } catch (_err) {
+        return [];
+      }
+    })
+  );
+
+  return results.flat();
+}
+
 const ANIME_SOURCES = [
+  {
+    id: "kaa",
+    name: "KickAssAnime (1080p HLS)",
+    baseUrl: "https://kaa.al",
+    lang: "en",
+    enabledByDefault: true,
+    _headers() {
+      return {
+        "User-Agent": DIRECT_UA,
+        Accept: "application/json",
+        Referer: `${this.baseUrl}/`,
+      };
+    },
+    _posterUrl(poster) {
+      if (!poster || typeof poster !== "object") return "";
+      const key = poster.hq || poster.sm || "";
+      if (!key) return "";
+      return /^https?:\/\//i.test(key) ? key : `${this.baseUrl}/image/poster/${key}.jpg`;
+    },
+    _mapCard(item) {
+      return {
+        name: String(item.title_en || item.title || item.slug || "").trim(),
+        link: `${this.baseUrl}/api/show/${encodeURIComponent(item.slug)}`,
+        imageUrl: this._posterUrl(item.poster),
+      };
+    },
+    async getPopular(ctx, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const res = await ctx.client.get(`${this.baseUrl}/api/show/popular?page=${p}`, this._headers());
+      const data = JSON.parse(res.body || "{}");
+      const rows = Array.isArray(data.result) ? data.result : [];
+      return {
+        list: rows.filter((r) => r && r.slug).map((r) => this._mapCard(r)),
+        hasNextPage: p < (Number(data.page_count) || 1),
+      };
+    },
+    async getLatestUpdates(ctx, page) {
+      const p = Math.max(1, Number(page) || 1);
+      const res = await ctx.client.get(`${this.baseUrl}/api/show/recent?page=${p}`, this._headers());
+      const data = JSON.parse(res.body || "{}");
+      const rows = Array.isArray(data.result) ? data.result : [];
+      const seen = new Set();
+      const list = [];
+      for (const r of rows) {
+        if (!r || !r.slug || seen.has(r.slug)) continue;
+        seen.add(r.slug);
+        list.push(this._mapCard(r));
+      }
+      return {
+        list,
+        hasNextPage: rows.length >= 10,
+      };
+    },
+    async _fsearch(ctx, query, page) {
+      const res = await ctx.client.post(
+        `${this.baseUrl}/api/fsearch`,
+        {
+          ...this._headers(),
+          "Content-Type": "application/json",
+          Origin: this.baseUrl,
+        },
+        { page: Math.max(1, Number(page) || 1), query }
+      );
+      const data = JSON.parse(res.body || "{}");
+      return Array.isArray(data.result) ? data.result : [];
+    },
+    async search(ctx, query, page) {
+      const q = String(query || "").trim();
+      if (!q) return this.getPopular(ctx, page);
+      const p = Math.max(1, Number(page) || 1);
+      let rows = await this._fsearch(ctx, q, p);
+      if (rows.length === 0 && p === 1) {
+        for (const variant of buildTitleQueryVariants(q).slice(1, 4)) {
+          rows = await this._fsearch(ctx, variant, 1);
+          if (rows.length > 0) break;
+        }
+      }
+      return {
+        list: rows.filter((r) => r && r.slug).map((r) => this._mapCard(r)),
+        hasNextPage: rows.length >= 15,
+      };
+    },
+    async getDetail(ctx, url) {
+      const cleanUrl = String(url || "").split("#")[0].split("?")[0];
+      const slugMatch = cleanUrl.match(/\/api\/show\/([^/?#]+)/);
+      const slug = slugMatch ? decodeURIComponent(slugMatch[1]) : "";
+      const res = await ctx.client.get(cleanUrl, this._headers());
+      const info = JSON.parse(res.body || "{}");
+      const showSlug = info.slug || slug;
+
+      const locales = Array.isArray(info.locales) ? info.locales : [];
+      const langTags = [];
+      if (locales.includes("ja-JP") || locales.length === 0) langTags.push("SUB");
+      if (locales.includes("en-US")) langTags.push("DUB");
+      const scanlator = langTags.length ? `KickAssAnime (${langTags.join("/")})` : "KickAssAnime";
+
+      const rawEps = [];
+      if (String(info.type || "").toLowerCase() === "movie" && info.watch_uri) {
+        const m = String(info.watch_uri).match(/\/(ep-(\d+(?:\.\d+)?)-([a-f0-9]+))$/i);
+        if (m) {
+          rawEps.push({
+            num: parseFloat(m[2]) || 1,
+            name: `Movie`,
+            url: `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episode/${m[1]}`,
+            scanlator,
+          });
+        }
+      }
+
+      if (rawEps.length === 0 && showSlug) {
+        const firstRes = await ctx.client.get(
+          `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=1&lang=ja-JP`,
+          this._headers()
+        );
+        const firstData = JSON.parse(firstRes.body || "{}");
+        const all = Array.isArray(firstData.result) ? [...firstData.result] : [];
+        const pages = Array.isArray(firstData.pages) ? firstData.pages : [];
+        for (let i = 1; i < pages.length && i < 15; i++) {
+          const startEp = pages[i] && Array.isArray(pages[i].eps) ? pages[i].eps[0] : null;
+          if (!startEp) continue;
+          try {
+            const pRes = await ctx.client.get(
+              `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=${encodeURIComponent(startEp)}&lang=ja-JP`,
+              this._headers()
+            );
+            const pData = JSON.parse(pRes.body || "{}");
+            if (Array.isArray(pData.result)) all.push(...pData.result);
+          } catch (_err) {
+            // Keep collected pages
+          }
+        }
+        const seenNums = new Set();
+        for (const e of all) {
+          if (!e || !e.slug) continue;
+          const num = Number(e.episode_number);
+          if (!Number.isFinite(num) || seenNums.has(num)) continue;
+          seenNums.add(num);
+          const epSlug = `ep-${e.episode_string || num}-${e.slug}`;
+          const epTitle = e.title ? `Ep. ${num}: ${e.title}` : `Episode ${num}`;
+          rawEps.push({
+            num,
+            name: epTitle,
+            url: `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episode/${encodeURIComponent(epSlug)}`,
+            scanlator,
+          });
+        }
+      }
+
+      // Sort newest-first so AnymeX displays Episode 1 -> N in ascending order
+      rawEps.sort((a, b) => b.num - a.num);
+
+      return {
+        name: String(info.title_en || info.title || showSlug).trim(),
+        imageUrl: this._posterUrl(info.poster),
+        description: String(info.synopsis || "").trim(),
+        genre: Array.isArray(info.genres) ? info.genres : [],
+        status: String(info.status || "").toLowerCase().includes("finish") ? 1 : 0,
+        chapters: rawEps.map(({ name, url: chUrl, scanlator: sc }) => ({
+          name,
+          url: chUrl,
+          scanlator: sc,
+        })),
+      };
+    },
+    _extractPlayerSubtitles(html) {
+      const subs = [];
+      const seen = new Set();
+      const re =
+        /&quot;name&quot;:\[0,&quot;([^&]+)&quot;\],&quot;src&quot;:\[0,&quot;(https:\/\/[^&]+\.(?:vtt|ass|srt))&quot;\]/gi;
+      let m;
+      while ((m = re.exec(String(html || ""))) !== null) {
+        const label = m[1].trim();
+        const file = m[2].trim();
+        if (!file || seen.has(file)) continue;
+        seen.add(file);
+        subs.push({ file, label });
+      }
+      // Put English subtitles first
+      subs.sort((a, b) => {
+        const aEn = /^english$/i.test(a.label) ? 0 : /english/i.test(a.label) ? 1 : 2;
+        const bEn = /^english$/i.test(b.label) ? 0 : /english/i.test(b.label) ? 1 : 2;
+        return aEn - bEn;
+      });
+      return subs;
+    },
+    async getVideoList(ctx, url) {
+      const res = await ctx.client.get(url, this._headers());
+      const data = JSON.parse(res.body || "{}");
+      const servers = Array.isArray(data.servers) ? data.servers : [];
+      const videos = [];
+
+      for (const s of servers) {
+        if (!s || !s.src) continue;
+        if (/[?&]type=dash\b/i.test(s.src)) continue;
+        const idMatch = String(s.src).match(/[?&]id=([^&]+)/);
+        if (!idMatch) continue;
+
+        const streamId = idMatch[1];
+        const masterUrl = `https://hls.krussdomi.com/manifest/${streamId}/master.m3u8`;
+        const hlsHeaders = {
+          Referer: "https://krussdomi.com/",
+          Origin: "https://krussdomi.com",
+          "User-Agent": DIRECT_UA,
+        };
+
+        let subtitles = [];
+        try {
+          const pRes = await ctx.client.get(s.src, {
+            Referer: `${this.baseUrl}/`,
+            "User-Agent": DIRECT_UA,
+          });
+          subtitles = this._extractPlayerSubtitles(pRes.body);
+        } catch (_err) {
+          // Proceed even without external subtitles
+        }
+
+        let maxRes = 0;
+        try {
+          const mRes = await ctx.client.get(masterUrl, hlsHeaders);
+          if (mRes && typeof mRes.statusCode === "number" && mRes.statusCode >= 400) continue;
+          const mTxt = String(mRes.body || "");
+          if (!mTxt.startsWith("#EXTM3U")) continue;
+          const resMatches = mTxt.matchAll(/RESOLUTION=\d+x(\d{3,4})/gi);
+          for (const rm of resMatches) {
+            const r = parseInt(rm[1], 10);
+            if (r > maxRes) maxRes = r;
+          }
+        } catch (_err) {
+          // Keep master URL even if verification request fails
+        }
+
+        const resLabel = maxRes > 0 ? `${maxRes}p` : "Auto";
+        videos.push({
+          url: masterUrl,
+          originalUrl: masterUrl,
+          quality: `${s.name || "KickAssAnime"} ${resLabel} (HLS)`,
+          headers: hlsHeaders,
+          subtitles,
+        });
+      }
+
+      return videos;
+    },
+  },
   {
     id: "animeheaven",
     name: "AnimeHeaven",
@@ -2027,41 +2469,10 @@ const ANIME_SOURCES = [
         if (vids.length > 0) return vids;
       }
 
-      // 3. Zero-config HTTPS fallback when no FlixCloud proxy is configured:
-      //    Avoid returning unplayable flixcloud.cc HTML embeds; resolve via direct HTTPS providers.
-      const targetEpNum = parseFloat(epNum);
-      if (showName && !Number.isNaN(targetEpNum)) {
-        const videos = [];
-        const httpsProviderIds = ["animegg", "animeheaven"];
-        for (const pid of httpsProviderIds) {
-          const provider = ANIME_SOURCES.find((s) => s.id === pid);
-          if (!provider || !provider.search || !provider.getDetail || !provider.getVideoList) continue;
-          try {
-            const searchRes = await provider.search(ctx, showName, 1);
-            const firstMatch =
-              searchRes && Array.isArray(searchRes.list) ? searchRes.list[0] : null;
-            if (!firstMatch || !firstMatch.link) continue;
-            const detail = await provider.getDetail(ctx, firstMatch.link);
-            const chapters = detail && Array.isArray(detail.chapters) ? detail.chapters : [];
-            const epChapter = chapters.find((ch) => {
-              const m = String(ch.name || "").match(/(?:episode|ep\.?)\s*(\d+(?:\.\d+)?)/i);
-              return m && parseFloat(m[1]) === targetEpNum;
-            });
-            if (!epChapter || !epChapter.url) continue;
-            const providerVideos = await provider.getVideoList(ctx, epChapter.url);
-            for (const v of providerVideos || []) {
-              if (!v || !/^https:\/\//i.test(String(v.url || ""))) continue;
-              videos.push({
-                ...v,
-                quality: `Re:ANIME Fallback (${provider.name}) · ${v.quality || "Direct"}`,
-              });
-            }
-          } catch (_err) {
-            // Try next direct HTTPS provider
-          }
-        }
-        if (videos.length > 0) return videos;
-      }
+      // 3. Zero-config iOS/iPadOS-native HTTPS fallback when no FlixCloud proxy is configured:
+      //    Resolves directly via KickAssAnime (1080p HLS + subs) -> AnimeGG -> AnimeHeaven.
+      const fallbackVideos = await resolveDirectHttpsFallback(ctx, showName, epNum, "Re:ANIME HTTPS");
+      if (fallbackVideos.length > 0) return fallbackVideos;
 
       throw new Error(
         "Re:ANIME FlixCloud streams require the local decrypting proxy (`npm run proxy` -> set Re:ANIME Proxy URL to http://127.0.0.1:8787 in Settings)."
@@ -2903,96 +3314,15 @@ const ANIME_SOURCES = [
         if (videos.length > 0) return videos;
       }
 
-      // 2. Zero-config HTTPS-only resolution via built-in direct HTTPS providers (no P2P/magnet)
-      const targetEpNum = parseFloat(epNum);
-      if (showName && !Number.isNaN(targetEpNum)) {
-        const providerQueries = [];
-        const addQ = (q) => {
-          const v = String(q || "").replace(/\s+/g, " ").trim();
-          if (v && !providerQueries.includes(v)) providerQueries.push(v);
-        };
-        addQ(showName);
-        addQ(showName.replace(/\bS(\d+)\b/i, "Season $1"));
-        for (const v of this._buildSearchVariants(showName)) addQ(v);
-
-        const httpsProviderIds = ["animegg", "animeheaven"];
-        for (const pid of httpsProviderIds) {
-          const provider = ANIME_SOURCES.find((s) => s.id === pid);
-          if (!provider || !provider.search || !provider.getDetail || !provider.getVideoList) continue;
-          try {
-            let candidates = [];
-            for (const q of providerQueries) {
-              const searchRes = await provider.search(ctx, q, 1);
-              if (searchRes && Array.isArray(searchRes.list) && searchRes.list.length > 0) {
-                candidates = searchRes.list;
-                break;
-              }
-            }
-            if (candidates.length === 0) continue;
-
-            // Filter out alternate-language dubs/OVAs unless explicitly in showName
-            const lowerShow = showName.toLowerCase();
-            const filtered = candidates.filter((c) => {
-              const n = String(c && c.name ? c.name : "").toLowerCase();
-              if (!n || !c.link) return false;
-              if (!lowerShow.includes("korean") && /\bkorean\s+dub\b/.test(n)) return false;
-              if (!lowerShow.includes("chinese") && /\bchinese\s+dub\b/.test(n)) return false;
-              if (!lowerShow.includes("movie") && /\bmovie\b/.test(n)) return false;
-              return true;
-            });
-            const ordered = (filtered.length > 0 ? filtered : candidates)
-              .slice(0, 4)
-              .map((c) => ({ ...c, _season: this._extractSeasonNumber(c.name) }))
-              .sort((a, b) => a._season - b._season);
-
-            // Fetch details for top candidates and match exact episode OR season-offset episode
-            const details = [];
-            let matchedChapter = null;
-            for (const cand of ordered) {
-              const det = await provider.getDetail(ctx, cand.link);
-              const chapters = det && Array.isArray(det.chapters) ? det.chapters : [];
-              const exact = chapters.find((ch) => this._extractEpNumber(ch.name) === targetEpNum);
-              if (exact && exact.url) {
-                matchedChapter = exact;
-                break;
-              }
-              details.push({ cand, chapters });
-            }
-
-            // Multi-season continuous numbering fallback (e.g. SubsPlease Ep 25 -> Season 2 Ep 13)
-            if (!matchedChapter && details.length > 1) {
-              let offset = 0;
-              for (const { chapters } of details) {
-                const epNums = chapters
-                  .map((ch) => this._extractEpNumber(ch.name))
-                  .filter((n) => !Number.isNaN(n) && Number.isInteger(n) && n > 0);
-                const maxEp = epNums.length > 0 ? Math.max(...epNums) : 0;
-                const localTarget = targetEpNum - offset;
-                if (localTarget > 0) {
-                  const found = chapters.find((ch) => this._extractEpNumber(ch.name) === localTarget);
-                  if (found && found.url) {
-                    matchedChapter = found;
-                    break;
-                  }
-                }
-                offset += maxEp;
-              }
-            }
-
-            if (!matchedChapter || !matchedChapter.url) continue;
-            const providerVideos = await provider.getVideoList(ctx, matchedChapter.url);
-            for (const v of providerVideos || []) {
-              if (!v || !/^https:\/\//i.test(String(v.url || ""))) continue;
-              videos.push({
-                ...v,
-                quality: `SubsPlease HTTPS (${provider.name}) · ${v.quality || "Auto"}`,
-              });
-            }
-          } catch (_err) {
-            // Try next direct HTTPS provider
-          }
-        }
-      }
+      // 2. Zero-config iOS/iPadOS-native HTTPS resolution via built-in direct HTTPS providers
+      //    (KickAssAnime 1080p HLS + subs -> AnimeGG -> AnimeHeaven, zero P2P/magnet)
+      const fallbackVideos = await resolveDirectHttpsFallback(
+        ctx,
+        showName,
+        epNum,
+        "SubsPlease HTTPS"
+      );
+      videos.push(...fallbackVideos);
 
       return videos;
     },

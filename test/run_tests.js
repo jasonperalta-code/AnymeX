@@ -97,6 +97,16 @@ function loadExtensionBundle(relPath, mockResponses, initialPrefs) {
       }
       return { statusCode: 200, body: mockResponses[url] };
     }
+    async post(url) {
+      const postKey = `POST ${url}`;
+      if (postKey in mockResponses) {
+        return { statusCode: 200, body: mockResponses[postKey] };
+      }
+      if (url in mockResponses) {
+        return { statusCode: 200, body: mockResponses[url] };
+      }
+      throw new Error(`Unexpected POST ${url}`);
+    }
   }
 
   let extRef = null;
@@ -148,6 +158,10 @@ function loadExtensionBundle(relPath, mockResponses, initialPrefs) {
 
 async function testAnimeBundle() {
   const mocks = {
+    "https://kaa.al/api/show/popular?page=1": JSON.stringify({
+      page_count: 1,
+      result: [{ slug: "frieren-1", title_en: "Frieren", poster: { hq: "frieren-hq" } }],
+    }),
     "https://animeheaven.me/popular.php": `
       <a href="anime.php?abc12"><img src="image.php?img1" alt="Sky Odyssey"></a>
     `,
@@ -167,7 +181,7 @@ async function testAnimeBundle() {
     `,
   };
 
-  // 1. Stale invalid template IDs automatically fall back to default working sources (AnimeHeaven + AnimeGG)
+  // 1. Stale invalid template IDs automatically fall back to default working sources (KAA + AnimeHeaven + AnimeGG)
   const { ext, meta, prefStore } = loadExtensionBundle(
     "javascript/anime/src/en/multisource_anime.js",
     mocks,
@@ -186,10 +200,11 @@ async function testAnimeBundle() {
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_kwik_cookie"));
   assert.ok(prefs.some((p) => p.key === "anymex_ms_anime_subsplease_resolver_url"));
 
-  const popBoth = await ext.getPopular(1);
-  assert.strictEqual(popBoth.list.length, 2);
-  assert.strictEqual(popBoth.list[0].name, "Sky Odyssey");
-  assert.strictEqual(popBoth.list[1].name, "Star Blade");
+  const popAll = await ext.getPopular(1);
+  assert.strictEqual(popAll.list.length, 3);
+  assert.strictEqual(popAll.list[0].name, "Frieren");
+  assert.strictEqual(popAll.list[1].name, "Sky Odyssey");
+  assert.strictEqual(popAll.list[2].name, "Star Blade");
 
   // 2. User disables AnimeHeaven via preferences -> only AnimeGG is scraped
   prefStore["anymex_ms_anime_enabled_sources_v4"] = ["animegg"];
@@ -1084,6 +1099,100 @@ async function testReanimeLocalProxyAndFallback() {
   console.log("PASS: Re:ANIME local FlixCloud proxy + descending episodes + zero-config fallback");
 }
 
+async function testKickAssAnimeAndIosNativeFallback() {
+  const kaaMaster = [
+    "#EXTM3U",
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="Japanese",DEFAULT=YES,LANGUAGE="jpn",URI="jpn/playlist.m3u8"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="English",LANGUAGE="eng",URI="eng/playlist.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,AUDIO="stereo"',
+    "1080p/playlist.m3u8",
+    '#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,AUDIO="stereo"',
+    "720p/playlist.m3u8",
+  ].join("\n");
+
+  const playerHtml =
+    '&quot;subtitles&quot;:[1,[[0,{&quot;language&quot;:[0,&quot;fr&quot;],&quot;name&quot;:[0,&quot;French&quot;],&quot;src&quot;:[0,&quot;https://subst.krussdomi.com/s5ep1/fr.vtt&quot;]}],[0,{&quot;language&quot;:[0,&quot;en&quot;],&quot;name&quot;:[0,&quot;English&quot;],&quot;src&quot;:[0,&quot;https://subst.krussdomi.com/s5ep1/en.vtt&quot;]}]]]';
+
+  const mocks = {
+    "POST https://kaa.al/api/fsearch": JSON.stringify({
+      result: [
+        { slug: "dungeon-s1", title_en: "Is It Wrong to Try to Pick Up Girls in a Dungeon?", poster: { hq: "dm1-hq" } },
+        { slug: "dungeon-v", title_en: "Is It Wrong to Try to Pick Up Girls in a Dungeon? V", poster: { hq: "dm5-hq" } },
+      ],
+    }),
+    "https://kaa.al/api/show/dungeon-v": JSON.stringify({
+      slug: "dungeon-v",
+      title_en: "Is It Wrong to Try to Pick Up Girls in a Dungeon? V",
+      synopsis: "Season 5",
+      locales: ["ja-JP", "en-US"],
+      poster: { hq: "dm5-hq" },
+      status: "finished_airing",
+    }),
+    "https://kaa.al/api/show/dungeon-v/episodes?ep=1&lang=ja-JP": JSON.stringify({
+      pages: [{ eps: [1] }],
+      result: [
+        { episode_number: 1, episode_string: "1", slug: "ep1s5", title: "Syr" },
+        { episode_number: 2, episode_string: "2", slug: "ep2s5", title: "Training" },
+      ],
+    }),
+    "https://kaa.al/api/show/dungeon-v/episode/ep-1-ep1s5": JSON.stringify({
+      servers: [
+        { name: "VidStreaming", src: "https://krussdomi.com/cat-player/player?id=s5ep1&source=vidstream" },
+        { name: "BirdStream", src: "https://krussdomi.com/cat-player/player?id=broken&type=dash" },
+      ],
+    }),
+    "https://krussdomi.com/cat-player/player?id=s5ep1&source=vidstream": playerHtml,
+    "https://hls.krussdomi.com/manifest/s5ep1/master.m3u8": kaaMaster,
+    // Re:ANIME zero-config iOS fallback mock
+    "https://reanime.cz/api/flix/170732/1?show=Is%20It%20Wrong%20to%20Try%20to%20Pick%20Up%20Girls%20in%20a%20Dungeon%3F%20V":
+      JSON.stringify({ success: true, servers: [{ serverName: "HD-1", dataLink: "https://flixcloud.cc/e/dm5", dataType: "sub" }] }),
+  };
+
+  // 1. Direct KickAssAnime source on iOS/iPadOS
+  const { ext, sandbox } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    mocks,
+    {
+      anymex_ms_anime_enabled_sources_v4: ["kaa"],
+    }
+  );
+
+  const search = await ext.search("Dungeon", 1, []);
+  assert.strictEqual(search.list.length, 2);
+  const detail = await ext.getDetail(search.list[1].link);
+  assert.strictEqual(detail.chapters.length, 2);
+  // Descending order: Ep 2 first, Ep 1 second
+  assert.ok(detail.chapters[0].name.startsWith("Ep. 2:"));
+  assert.ok(detail.chapters[1].name.startsWith("Ep. 1:"));
+
+  const vids = await ext.getVideoList(detail.chapters[1].url);
+  assert.strictEqual(vids.length, 1);
+  assert.strictEqual(vids[0].url, "https://hls.krussdomi.com/manifest/s5ep1/master.m3u8");
+  assert.strictEqual(vids[0].quality, "VidStreaming 1080p (HLS)");
+  assert.strictEqual(vids[0].headers.Referer, "https://krussdomi.com/");
+  assert.strictEqual(vids[0].headers.Origin, "https://krussdomi.com");
+  assert.strictEqual(vids[0].subtitles.length, 2);
+  assert.strictEqual(vids[0].subtitles[0].label, "English");
+
+  // 2. Re:ANIME zero-config iOS/iPadOS fallback picks Season V on KAA (not Season 1)
+  const reanimeVids = await ext.getVideoList(
+    "https://reanime.cz/api/flix/170732/1?show=Is%20It%20Wrong%20to%20Try%20to%20Pick%20Up%20Girls%20in%20a%20Dungeon%3F%20V#anymex_src=reanime"
+  );
+  assert.strictEqual(reanimeVids.length, 1);
+  assert.strictEqual(reanimeVids[0].url, "https://hls.krussdomi.com/manifest/s5ep1/master.m3u8");
+  assert.ok(reanimeVids[0].quality.includes("1080p"));
+  assert.strictEqual(reanimeVids[0].subtitles[0].label, "English");
+
+  // 3. Verify private LAN / Tailscale / .local proxy URLs are allowed for iOS/iPadOS while public HTTP & magnet are rejected
+  assert.strictEqual(sandbox.isHttpsStreamUrl("https://cdn.example/video.m3u8"), true);
+  assert.strictEqual(sandbox.isHttpsStreamUrl("http://192.168.1.50:8787/proxy/m3u8?u=x"), true);
+  assert.strictEqual(sandbox.isHttpsStreamUrl("http://100.88.12.5:8787/proxy/m3u8?u=x"), true);
+  assert.strictEqual(sandbox.isHttpsStreamUrl("http://macbook.local:8787/proxy/m3u8?u=x"), true);
+  assert.strictEqual(sandbox.isHttpsStreamUrl("http://public-site.com/video.mp4"), false);
+  assert.strictEqual(sandbox.isHttpsStreamUrl("magnet:?xt=urn:btih:ABC123"), false);
+  console.log("PASS: KickAssAnime (1080p HLS + VTT subs) & iOS/iPadOS native Re:ANIME fallback");
+}
+
 (async () => {
   await testAnimeBundle();
   await testReanimeApiResolver();
@@ -1094,6 +1203,7 @@ async function testReanimeLocalProxyAndFallback() {
   await testAnimePaheSource();
   await testSubsPleaseAndHttpsQualityPipeline();
   await testReanimeLocalProxyAndFallback();
+  await testKickAssAnimeAndIosNativeFallback();
   await testMangaBundleAndCustomJsonSource();
   await testMangaDotSource();
   await testNovelBundleAndFilterOverride();

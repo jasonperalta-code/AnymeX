@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 0,
   "isManga": true,
   "isNsfw": false,
-  "version": "0.4.8",
+  "version": "0.4.9",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "manga/src/en/multisource_manga.js",
@@ -118,15 +118,18 @@ function resolveUrl(baseUrl, href) {
 }
 
 /**
- * Strictly enforces HTTPS-only video URLs (plus local loopback proxy URLs like
- * http://127.0.0.1:8787 for local HLS decryption) and rejects all remote HTTP,
- * P2P, magnet, BitTorrent (.torrent), and IRC/XDCC stream links.
+ * Strictly enforces HTTPS-only video URLs (plus local loopback / private LAN /
+ * Tailscale / .local proxy URLs for optional iOS/iPadOS/desktop HLS proxies)
+ * and rejects all public HTTP, P2P, magnet, BitTorrent (.torrent), and IRC/XDCC links.
  */
 function isHttpsStreamUrl(rawUrl) {
   const u = String(rawUrl || "").trim();
   const isHttps = /^https:\/\//i.test(u);
-  const isLocalProxy = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(u);
-  if (!isHttps && !isLocalProxy) return false;
+  const isPrivateProxy =
+    /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(?::\d+)?\//i.test(
+      u
+    );
+  if (!isHttps && !isPrivateProxy) return false;
   if (/^(magnet|torrent|irc|xdcc|udp|ws|wss):/i.test(u)) return false;
   if (/\.torrent(?:[?#].*)?$/i.test(u)) return false;
   return true;
@@ -477,6 +480,17 @@ class MultiSourceProvider extends MProvider {
 
   getHeaders(url) {
     const u = String(url || "");
+    if (/krussdomi\.com/i.test(u)) {
+      return {
+        Referer: "https://krussdomi.com/",
+        Origin: "https://krussdomi.com",
+      };
+    }
+    if (/kaa\.al/i.test(u)) {
+      return {
+        Referer: "https://kaa.al/",
+      };
+    }
     if (/mangapill\.com|readdetectiveconan\.com/i.test(u)) {
       return {
         Referer: "https://mangapill.com/",
