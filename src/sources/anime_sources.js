@@ -544,7 +544,7 @@ async function resolveDirectHttpsFallback(ctx, showName, epNum, labelPrefix) {
 const ANIME_SOURCES = [
   {
     id: "kaa",
-    name: "KickAssAnime (1080p HLS)",
+    name: "KickAssAnime",
     baseUrl: "https://kaa.al",
     lang: "en",
     enabledByDefault: true,
@@ -570,10 +570,12 @@ const ANIME_SOURCES = [
           name = romaji;
         }
       }
+      const isExtra = /^(?:movie|ova|ona|special|music)$/i.test(String(item.type || "").trim());
       return {
         name,
         link: `${this.baseUrl}/api/show/${encodeURIComponent(item.slug)}`,
         imageUrl: this._posterUrl(item.poster),
+        ...(isExtra ? { _isExtra: true } : {}),
       };
     },
     async getPopular(ctx, page) {
@@ -670,20 +672,25 @@ const ANIME_SOURCES = [
         );
         const firstData = JSON.parse(firstRes.body || "{}");
         const all = Array.isArray(firstData.result) ? [...firstData.result] : [];
-        const pages = Array.isArray(firstData.pages) ? firstData.pages : [];
-        for (let i = 1; i < pages.length && i < 15; i++) {
-          const startEp = pages[i] && Array.isArray(pages[i].eps) ? pages[i].eps[0] : null;
-          if (!startEp) continue;
-          try {
-            const pRes = await ctx.client.get(
-              `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=${encodeURIComponent(startEp)}&lang=ja-JP`,
-              this._headers()
-            );
-            const pData = JSON.parse(pRes.body || "{}");
-            if (Array.isArray(pData.result)) all.push(...pData.result);
-          } catch (_err) {
-            // Keep collected pages
-          }
+        const pages = Array.isArray(firstData.pages) ? firstData.pages.slice(1, 30) : [];
+        if (pages.length > 0) {
+          const restBatches = await Promise.all(
+            pages.map(async (pg) => {
+              const startEp = pg && Array.isArray(pg.eps) ? pg.eps[0] : null;
+              if (!startEp) return [];
+              try {
+                const pRes = await ctx.client.get(
+                  `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=${encodeURIComponent(startEp)}&lang=ja-JP`,
+                  this._headers()
+                );
+                const pData = JSON.parse(pRes.body || "{}");
+                return Array.isArray(pData.result) ? pData.result : [];
+              } catch (_err) {
+                return [];
+              }
+            })
+          );
+          for (const batch of restBatches) all.push(...batch);
         }
         const seenNums = new Set();
         for (const e of all) {
@@ -864,14 +871,39 @@ const ANIME_SOURCES = [
     },
     async search(ctx, query) {
       const q = String(query || "").trim();
-      const res = await ctx.client.get(
+      let res = await ctx.client.get(
         `${this.baseUrl}/search.php?s=${encodeURIComponent(q)}`,
         this._headers()
       );
       if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
         throw new Error(`HTTP ${res.statusCode}`);
       }
-      const parsed = this._parseList(res.body || "");
+      let parsed = this._parseList(res.body || "");
+      if (parsed.list.length === 0 && q) {
+        const folded = q
+          .replace(/[:;!?.,–—-]+/g, " ")
+          .replace(/uu/gi, "u")
+          .replace(/ou/gi, "o")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (folded && folded.toLowerCase() !== q.toLowerCase()) {
+          try {
+            const retryRes = await ctx.client.get(
+              `${this.baseUrl}/search.php?s=${encodeURIComponent(folded)}`,
+              this._headers()
+            );
+            if (retryRes && (!retryRes.statusCode || retryRes.statusCode < 400)) {
+              const retryParsed = this._parseList(retryRes.body || "");
+              if (retryParsed.list.length > 0) {
+                res = retryRes;
+                parsed = retryParsed;
+              }
+            }
+          } catch (_err) {
+            // Keep original empty result
+          }
+        }
+      }
       const qCompact = q.toLowerCase().replace(/[^a-z0-9]/g, "");
       if (qCompact && parsed.list.length > 1) {
         parsed.list.sort((a, b) => {
@@ -1325,10 +1357,12 @@ const ANIME_SOURCES = [
           }
         }
       }
+      const isExtra = /^(?:movie|ova|ona|special|music)$/i.test(String(item.format || "").trim());
       return {
         name,
         link: `${this.baseUrl}/api/v1/anime/${encodeURIComponent(item.anime_id)}`,
         imageUrl: pickReanimeCover(item.cover_image),
+        ...(isExtra ? { _isExtra: true } : {}),
       };
     },
 

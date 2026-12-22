@@ -576,7 +576,90 @@ class MultiSourceProvider extends MProvider {
       name: showTag ? `[${source.name}] ${item.name}` : item.name,
       link: encodeSourceLink(source.id, item.link || item.url),
       imageUrl: item.imageUrl || "",
+      ...(item._isExtra ? { _isExtra: true } : {}),
     }));
+  }
+
+  _normalizeTitleForMatch(title) {
+    return String(title || "")
+      .replace(/^\[[^\]]+\]\s*/, "")
+      .replace(/[\u2018\u2019]/g, "'")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  _romanizationFold(normTitle) {
+    return String(normTitle || "")
+      .replace(/uu/g, "u")
+      .replace(/ou/g, "o")
+      .replace(/oo/g, "o");
+  }
+
+  _rankAndFilterAnimeSearch(query, items) {
+    const rawQ = String(query || "").trim();
+    if (!rawQ || !Array.isArray(items) || items.length <= 1) {
+      return (items || []).map(({ _isExtra, ...clean }) => clean);
+    }
+
+    const qNorm = this._normalizeTitleForMatch(rawQ);
+    const qFold = this._romanizationFold(qNorm);
+    const qTokens = qFold.split(" ").filter((t) => t.length >= 2);
+    const queryWantsExtra =
+      /\b(?:movie|film|ova|ona|oad|specials?|recap|collab|gekijouban|picture\s*drama|summary|fan\s*letter|episode\s+of)\b/i.test(
+        rawQ
+      );
+
+    const extraTitleRe =
+      /\b(?:movie\s*\d*|the\s+movie|film(?:\s*[:\-]|\s*\d+|\s+red|\s+gold|\s+z)?|ova\s*\d*|oad|specials?|recap|collab|gekijouban|picture\s+drama|mini\s+anime|chibi\s+theater|sunny\s+side\s+battle|fan\s+letter|episode\s+of\s+)\b/i;
+
+    const scored = items.map((item, idx) => {
+      const cleanName = String(item.name || "").replace(/^\[[^\]]+\]\s*/, "");
+      const cNorm = this._normalizeTitleForMatch(cleanName);
+      const cFold = this._romanizationFold(cNorm);
+      const isExtra = Boolean(item._isExtra) || extraTitleRe.test(cleanName);
+
+      let score = 0;
+      if (cNorm === qNorm) {
+        score = 100;
+      } else if (cFold === qFold) {
+        score = 96;
+      } else {
+        const cTokens = new Set(cFold.split(" ").filter((t) => t.length >= 2));
+        let overlap = 0;
+        for (const t of qTokens) {
+          if (cTokens.has(t)) overlap++;
+        }
+        if (qTokens.length > 0) {
+          score += (overlap / qTokens.length) * 60;
+        }
+        if (cFold.startsWith(qFold) || qFold.startsWith(cFold)) {
+          score += 15;
+        }
+        const extraChars = Math.abs(cFold.length - qFold.length);
+        score += Math.max(0, 20 - extraChars * 0.6);
+      }
+
+      if (isExtra && !queryWantsExtra) {
+        score -= 45;
+      }
+
+      return { item, idx, score, isExtra };
+    });
+
+    const hasStrongMainMatch =
+      !queryWantsExtra && scored.some((entry) => !entry.isExtra && entry.score >= 55);
+
+    const filtered = hasStrongMainMatch
+      ? scored.filter((entry) => !entry.isExtra)
+      : scored;
+
+    filtered.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    return filtered.map(({ item }) => {
+      const { _isExtra, ...clean } = item;
+      return clean;
+    });
   }
 
   async runAcrossSources(sources, fn) {
@@ -622,12 +705,20 @@ class MultiSourceProvider extends MProvider {
 
   async getPopular(page) {
     const sources = this.getBrowseSources();
-    return this.runAcrossSources(sources, (src, ctx) => src.getPopular(ctx, page));
+    const res = await this.runAcrossSources(sources, (src, ctx) => src.getPopular(ctx, page));
+    return {
+      list: res.list.map(({ _isExtra, ...clean }) => clean),
+      hasNextPage: res.hasNextPage,
+    };
   }
 
   async getLatestUpdates(page) {
     const sources = this.getBrowseSources();
-    return this.runAcrossSources(sources, (src, ctx) => src.getLatestUpdates(ctx, page));
+    const res = await this.runAcrossSources(sources, (src, ctx) => src.getLatestUpdates(ctx, page));
+    return {
+      list: res.list.map(({ _isExtra, ...clean }) => clean),
+      hasNextPage: res.hasNextPage,
+    };
   }
 
   async search(query, page, filters) {
@@ -643,9 +734,14 @@ class MultiSourceProvider extends MProvider {
     }
 
     const sources = this.getEnabledSources(filterSourceId);
-    return this.runAcrossSources(sources, (src, ctx) =>
+    const res = await this.runAcrossSources(sources, (src, ctx) =>
       src.search(ctx, query, page, filters)
     );
+    const list =
+      this.mediaKind === "anime"
+        ? this._rankAndFilterAnimeSearch(query, res.list)
+        : res.list.map(({ _isExtra, ...clean }) => clean);
+    return { list, hasNextPage: res.hasNextPage };
   }
 
   _resolveRoute(encodedUrl) {

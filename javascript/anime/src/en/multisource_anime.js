@@ -9,7 +9,7 @@ const mangayomiSources = [{
   "itemType": 1,
   "isManga": false,
   "isNsfw": false,
-  "version": "0.4.11",
+  "version": "0.4.12",
   "dateFormat": "",
   "dateFormatLocale": "",
   "pkgPath": "anime/src/en/multisource_anime.js",
@@ -594,7 +594,90 @@ class MultiSourceProvider extends MProvider {
       name: showTag ? `[${source.name}] ${item.name}` : item.name,
       link: encodeSourceLink(source.id, item.link || item.url),
       imageUrl: item.imageUrl || "",
+      ...(item._isExtra ? { _isExtra: true } : {}),
     }));
+  }
+
+  _normalizeTitleForMatch(title) {
+    return String(title || "")
+      .replace(/^\[[^\]]+\]\s*/, "")
+      .replace(/[\u2018\u2019]/g, "'")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  _romanizationFold(normTitle) {
+    return String(normTitle || "")
+      .replace(/uu/g, "u")
+      .replace(/ou/g, "o")
+      .replace(/oo/g, "o");
+  }
+
+  _rankAndFilterAnimeSearch(query, items) {
+    const rawQ = String(query || "").trim();
+    if (!rawQ || !Array.isArray(items) || items.length <= 1) {
+      return (items || []).map(({ _isExtra, ...clean }) => clean);
+    }
+
+    const qNorm = this._normalizeTitleForMatch(rawQ);
+    const qFold = this._romanizationFold(qNorm);
+    const qTokens = qFold.split(" ").filter((t) => t.length >= 2);
+    const queryWantsExtra =
+      /\b(?:movie|film|ova|ona|oad|specials?|recap|collab|gekijouban|picture\s*drama|summary|fan\s*letter|episode\s+of)\b/i.test(
+        rawQ
+      );
+
+    const extraTitleRe =
+      /\b(?:movie\s*\d*|the\s+movie|film(?:\s*[:\-]|\s*\d+|\s+red|\s+gold|\s+z)?|ova\s*\d*|oad|specials?|recap|collab|gekijouban|picture\s+drama|mini\s+anime|chibi\s+theater|sunny\s+side\s+battle|fan\s+letter|episode\s+of\s+)\b/i;
+
+    const scored = items.map((item, idx) => {
+      const cleanName = String(item.name || "").replace(/^\[[^\]]+\]\s*/, "");
+      const cNorm = this._normalizeTitleForMatch(cleanName);
+      const cFold = this._romanizationFold(cNorm);
+      const isExtra = Boolean(item._isExtra) || extraTitleRe.test(cleanName);
+
+      let score = 0;
+      if (cNorm === qNorm) {
+        score = 100;
+      } else if (cFold === qFold) {
+        score = 96;
+      } else {
+        const cTokens = new Set(cFold.split(" ").filter((t) => t.length >= 2));
+        let overlap = 0;
+        for (const t of qTokens) {
+          if (cTokens.has(t)) overlap++;
+        }
+        if (qTokens.length > 0) {
+          score += (overlap / qTokens.length) * 60;
+        }
+        if (cFold.startsWith(qFold) || qFold.startsWith(cFold)) {
+          score += 15;
+        }
+        const extraChars = Math.abs(cFold.length - qFold.length);
+        score += Math.max(0, 20 - extraChars * 0.6);
+      }
+
+      if (isExtra && !queryWantsExtra) {
+        score -= 45;
+      }
+
+      return { item, idx, score, isExtra };
+    });
+
+    const hasStrongMainMatch =
+      !queryWantsExtra && scored.some((entry) => !entry.isExtra && entry.score >= 55);
+
+    const filtered = hasStrongMainMatch
+      ? scored.filter((entry) => !entry.isExtra)
+      : scored;
+
+    filtered.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    return filtered.map(({ item }) => {
+      const { _isExtra, ...clean } = item;
+      return clean;
+    });
   }
 
   async runAcrossSources(sources, fn) {
@@ -640,12 +723,20 @@ class MultiSourceProvider extends MProvider {
 
   async getPopular(page) {
     const sources = this.getBrowseSources();
-    return this.runAcrossSources(sources, (src, ctx) => src.getPopular(ctx, page));
+    const res = await this.runAcrossSources(sources, (src, ctx) => src.getPopular(ctx, page));
+    return {
+      list: res.list.map(({ _isExtra, ...clean }) => clean),
+      hasNextPage: res.hasNextPage,
+    };
   }
 
   async getLatestUpdates(page) {
     const sources = this.getBrowseSources();
-    return this.runAcrossSources(sources, (src, ctx) => src.getLatestUpdates(ctx, page));
+    const res = await this.runAcrossSources(sources, (src, ctx) => src.getLatestUpdates(ctx, page));
+    return {
+      list: res.list.map(({ _isExtra, ...clean }) => clean),
+      hasNextPage: res.hasNextPage,
+    };
   }
 
   async search(query, page, filters) {
@@ -661,9 +752,14 @@ class MultiSourceProvider extends MProvider {
     }
 
     const sources = this.getEnabledSources(filterSourceId);
-    return this.runAcrossSources(sources, (src, ctx) =>
+    const res = await this.runAcrossSources(sources, (src, ctx) =>
       src.search(ctx, query, page, filters)
     );
+    const list =
+      this.mediaKind === "anime"
+        ? this._rankAndFilterAnimeSearch(query, res.list)
+        : res.list.map(({ _isExtra, ...clean }) => clean);
+    return { list, hasNextPage: res.hasNextPage };
   }
 
   _resolveRoute(encodedUrl) {
@@ -1397,7 +1493,7 @@ async function resolveDirectHttpsFallback(ctx, showName, epNum, labelPrefix) {
 const ANIME_SOURCES = [
   {
     id: "kaa",
-    name: "KickAssAnime (1080p HLS)",
+    name: "KickAssAnime",
     baseUrl: "https://kaa.al",
     lang: "en",
     enabledByDefault: true,
@@ -1423,10 +1519,12 @@ const ANIME_SOURCES = [
           name = romaji;
         }
       }
+      const isExtra = /^(?:movie|ova|ona|special|music)$/i.test(String(item.type || "").trim());
       return {
         name,
         link: `${this.baseUrl}/api/show/${encodeURIComponent(item.slug)}`,
         imageUrl: this._posterUrl(item.poster),
+        ...(isExtra ? { _isExtra: true } : {}),
       };
     },
     async getPopular(ctx, page) {
@@ -1523,20 +1621,25 @@ const ANIME_SOURCES = [
         );
         const firstData = JSON.parse(firstRes.body || "{}");
         const all = Array.isArray(firstData.result) ? [...firstData.result] : [];
-        const pages = Array.isArray(firstData.pages) ? firstData.pages : [];
-        for (let i = 1; i < pages.length && i < 15; i++) {
-          const startEp = pages[i] && Array.isArray(pages[i].eps) ? pages[i].eps[0] : null;
-          if (!startEp) continue;
-          try {
-            const pRes = await ctx.client.get(
-              `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=${encodeURIComponent(startEp)}&lang=ja-JP`,
-              this._headers()
-            );
-            const pData = JSON.parse(pRes.body || "{}");
-            if (Array.isArray(pData.result)) all.push(...pData.result);
-          } catch (_err) {
-            // Keep collected pages
-          }
+        const pages = Array.isArray(firstData.pages) ? firstData.pages.slice(1, 30) : [];
+        if (pages.length > 0) {
+          const restBatches = await Promise.all(
+            pages.map(async (pg) => {
+              const startEp = pg && Array.isArray(pg.eps) ? pg.eps[0] : null;
+              if (!startEp) return [];
+              try {
+                const pRes = await ctx.client.get(
+                  `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=${encodeURIComponent(startEp)}&lang=ja-JP`,
+                  this._headers()
+                );
+                const pData = JSON.parse(pRes.body || "{}");
+                return Array.isArray(pData.result) ? pData.result : [];
+              } catch (_err) {
+                return [];
+              }
+            })
+          );
+          for (const batch of restBatches) all.push(...batch);
         }
         const seenNums = new Set();
         for (const e of all) {
@@ -1717,14 +1820,39 @@ const ANIME_SOURCES = [
     },
     async search(ctx, query) {
       const q = String(query || "").trim();
-      const res = await ctx.client.get(
+      let res = await ctx.client.get(
         `${this.baseUrl}/search.php?s=${encodeURIComponent(q)}`,
         this._headers()
       );
       if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
         throw new Error(`HTTP ${res.statusCode}`);
       }
-      const parsed = this._parseList(res.body || "");
+      let parsed = this._parseList(res.body || "");
+      if (parsed.list.length === 0 && q) {
+        const folded = q
+          .replace(/[:;!?.,–—-]+/g, " ")
+          .replace(/uu/gi, "u")
+          .replace(/ou/gi, "o")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (folded && folded.toLowerCase() !== q.toLowerCase()) {
+          try {
+            const retryRes = await ctx.client.get(
+              `${this.baseUrl}/search.php?s=${encodeURIComponent(folded)}`,
+              this._headers()
+            );
+            if (retryRes && (!retryRes.statusCode || retryRes.statusCode < 400)) {
+              const retryParsed = this._parseList(retryRes.body || "");
+              if (retryParsed.list.length > 0) {
+                res = retryRes;
+                parsed = retryParsed;
+              }
+            }
+          } catch (_err) {
+            // Keep original empty result
+          }
+        }
+      }
       const qCompact = q.toLowerCase().replace(/[^a-z0-9]/g, "");
       if (qCompact && parsed.list.length > 1) {
         parsed.list.sort((a, b) => {
@@ -2178,10 +2306,12 @@ const ANIME_SOURCES = [
           }
         }
       }
+      const isExtra = /^(?:movie|ova|ona|special|music)$/i.test(String(item.format || "").trim());
       return {
         name,
         link: `${this.baseUrl}/api/v1/anime/${encodeURIComponent(item.anime_id)}`,
         imageUrl: pickReanimeCover(item.cover_image),
+        ...(isExtra ? { _isExtra: true } : {}),
       };
     },
 

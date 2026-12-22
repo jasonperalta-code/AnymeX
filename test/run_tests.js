@@ -1233,6 +1233,38 @@ async function testKickAssAnimeAndIosNativeFallback() {
   assert.strictEqual(sandbox.isHttpsStreamUrl("http://macbook.local:8787/proxy/m3u8?u=x"), true);
   assert.strictEqual(sandbox.isHttpsStreamUrl("http://public-site.com/video.mp4"), false);
   assert.strictEqual(sandbox.isHttpsStreamUrl("magnet:?xt=urn:btih:ABC123"), false);
+  // 4. Verify large franchise search ("Naruto: Shippuuden") filters out Movie/OVA/Special spin-offs so TV series wins
+  const franchiseMocks = {
+    "POST https://kaa.al/api/fsearch": JSON.stringify({
+      result: [
+        { slug: "naruto-shippuden-movie-1", title: "Naruto: Shippuuden Movie 1", type: "movie" },
+        { slug: "naruto-shippuden-43fe", title: "Naruto: Shippuuden", title_en: "Naruto Shippuden", type: "tv" },
+        { slug: "naruto-shippuden-collab", title: "PUBG Mobile x Naruto: Shippuuden Collab", type: "ona" },
+      ],
+    }),
+    "https://www.animegg.org/search/?q=Naruto%3A%20Shippuuden": `
+      <a class="mse" href="/series/naruto-shippuden"><h2>Naruto Shippuden</h2></a>
+      <a class="mse" href="/series/naruto-shippuden-movie-1"><h2>Naruto: Shippuuden Movie 1</h2></a>
+    `,
+    "https://animeheaven.me/search.php?s=Naruto%3A%20Shippuuden": `<html></html>`,
+    "https://animeheaven.me/search.php?s=Naruto%20Shippuden": `
+      <a href="anime.php?ns500"><img src="image.php?ns" alt="Naruto Shippuden"></a>
+    `,
+  };
+  const { ext: franchiseExt } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    franchiseMocks,
+    { anymex_ms_anime_enabled_sources_v5: ["kaa", "animegg", "animeheaven"] }
+  );
+  const nsRes = await franchiseExt.search("Naruto: Shippuuden", 1, []);
+  assert.strictEqual(nsRes.list.length, 3);
+  assert.ok(nsRes.list.every((x) => !/movie|collab/i.test(x.name)));
+  assert.strictEqual(nsRes.list[0].name, "Naruto: Shippuuden");
+
+  // Explicit movie query keeps Movie 1 at the top
+  const nsMovieRes = await franchiseExt.search("Naruto: Shippuuden Movie 1", 1, []);
+  assert.ok(nsMovieRes.list.length >= 1);
+  assert.strictEqual(nsMovieRes.list[0].name, "Naruto: Shippuuden Movie 1");
   console.log("PASS: KickAssAnime (1080p HLS + VTT subs) & iOS/iPadOS native Re:ANIME fallback");
 }
 
