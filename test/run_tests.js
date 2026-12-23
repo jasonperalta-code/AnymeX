@@ -1309,6 +1309,36 @@ async function testKickAssAnimeAndIosNativeFallback() {
   assert.strictEqual(catVids[0].url, "https://bl.krussdomi.com/playlist/cat477/master.m3u8");
   assert.strictEqual(catVids[0].quality, "CatStream 1080p (HLS)");
   assert.strictEqual(catVids[0].subtitles[0].file, "https://subbl.krussdomi.com/cat477/en.srt");
+
+  // 6. Verify KAA filters out 0-stream catalog stubs (locales: []) and supports en-US-only shows
+  const stubMocks = {
+    "POST https://kaa.al/api/fsearch": JSON.stringify({
+      result: [
+        { slug: "hero-note-stub", title: "Boku no Hero Academia: Hero Note", locales: [], type: "special" },
+        { slug: "hero-dub-only", title: "Hero Dub Special", locales: ["en-US"], type: "special" },
+      ],
+    }),
+    "https://kaa.al/api/show/hero-dub-only": JSON.stringify({
+      slug: "hero-dub-only",
+      title: "Hero Dub Special",
+      locales: ["en-US"],
+      status: "finished_airing",
+    }),
+    "https://kaa.al/api/show/hero-dub-only/episodes?ep=1&lang=en-US": JSON.stringify({
+      pages: [{ eps: [1] }],
+      result: [{ episode_number: 1, episode_string: "1", slug: "ep1en", title: "Special" }],
+    }),
+  };
+  const { ext: stubExt } = loadExtensionBundle(
+    "javascript/anime/src/en/multisource_anime.js",
+    stubMocks,
+    { anymex_ms_anime_enabled_sources_v5: ["kaa"] }
+  );
+  const stubSearch = await stubExt.search("Hero", 1, []);
+  assert.strictEqual(stubSearch.list.length, 1);
+  assert.strictEqual(stubSearch.list[0].name, "Hero Dub Special");
+  const stubDetail = await stubExt.getDetail(stubSearch.list[0].link);
+  assert.strictEqual(stubDetail.chapters.length, 1);
   console.log("PASS: KickAssAnime (VidStreaming + CatStream 1080p HLS + subs) & iOS/iPadOS fallback");
 }
 

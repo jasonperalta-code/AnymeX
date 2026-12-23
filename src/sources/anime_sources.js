@@ -630,12 +630,14 @@ const ANIME_SOURCES = [
           if (rows.length > 0) break;
         }
       }
-      const playable = rows.filter(
-        (r) => r && r.slug && !/not[\s_-]*yet[\s_-]*(?:aired|released)/i.test(String(r.status || ""))
-      );
-      const finalRows = playable.length > 0 ? playable : rows.filter((r) => r && r.slug);
+      const playable = rows.filter((r) => {
+        if (!r || !r.slug) return false;
+        if (/not[\s_-]*yet[\s_-]*(?:aired|released)/i.test(String(r.status || ""))) return false;
+        if (Array.isArray(r.locales) && r.locales.length === 0) return false;
+        return true;
+      });
       return {
-        list: finalRows.map((r) => this._mapCard(r, q)),
+        list: playable.map((r) => this._mapCard(r, q)),
         hasNextPage: rows.length >= 15,
       };
     },
@@ -649,9 +651,11 @@ const ANIME_SOURCES = [
 
       const locales = Array.isArray(info.locales) ? info.locales : [];
       const langTags = [];
-      if (locales.includes("ja-JP") || locales.length === 0) langTags.push("SUB");
+      if (locales.includes("ja-JP")) langTags.push("SUB");
       if (locales.includes("en-US")) langTags.push("DUB");
+      if (langTags.length === 0 && locales.length > 0) langTags.push(locales[0]);
       const scanlator = langTags.length ? `KickAssAnime (${langTags.join("/")})` : "KickAssAnime";
+      const epLang = locales.includes("ja-JP") ? "ja-JP" : locales[0] || "ja-JP";
 
       const rawEps = [];
       if (String(info.type || "").toLowerCase() === "movie" && info.watch_uri) {
@@ -668,7 +672,7 @@ const ANIME_SOURCES = [
 
       if (rawEps.length === 0 && showSlug) {
         const firstRes = await ctx.client.get(
-          `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=1&lang=ja-JP`,
+          `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=1&lang=${encodeURIComponent(epLang)}`,
           this._headers()
         );
         const firstData = JSON.parse(firstRes.body || "{}");
@@ -681,7 +685,7 @@ const ANIME_SOURCES = [
               if (!startEp) return [];
               try {
                 const pRes = await ctx.client.get(
-                  `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=${encodeURIComponent(startEp)}&lang=ja-JP`,
+                  `${this.baseUrl}/api/show/${encodeURIComponent(showSlug)}/episodes?ep=${encodeURIComponent(startEp)}&lang=${encodeURIComponent(epLang)}`,
                   this._headers()
                 );
                 const pData = JSON.parse(pRes.body || "{}");
@@ -724,6 +728,10 @@ const ANIME_SOURCES = [
           url: chUrl,
           scanlator: sc,
         })),
+        _diag:
+          rawEps.length === 0
+            ? `No streams uploaded on KickAssAnime (locales=[${locales.join(",")}])`
+            : "",
       };
     },
     _normalizeKaaUrl(raw) {
